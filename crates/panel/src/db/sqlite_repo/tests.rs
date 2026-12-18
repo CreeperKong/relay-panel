@@ -6515,6 +6515,9 @@ fn lat_row(
         rtt_sum_ms: sum,
         rtt_min_ms: min,
         rtt_max_ms: max,
+        retrans: None,
+        retrans_sum_ms: None,
+        normal_max_ms: None,
     }
 }
 
@@ -6770,6 +6773,266 @@ async fn latency_minute_resend_is_idempotent_and_does_not_double_the_hour() {
     let h = lat_hour(&db, "n1", 1, 36000).await;
     assert_eq!(h.sent, 12);
     assert_eq!(lat_hour(&db, "n2", 1, 36000).await.sent, 6);
+}
+
+/// A minute row that reports retransmits (`retrans`, their summed round trip).
+fn lat_row_rt(
+    target_id: i64,
+    minute_ts: i64,
+    sent: i64,
+    lost: i64,
+    sum: f64,
+    retrans: i64,
+    retrans_sum: f64,
+) -> LatencyMinuteRow {
+    LatencyMinuteRow {
+        retrans: Some(retrans),
+        retrans_sum_ms: Some(retrans_sum),
+        normal_max_ms: None,
+        ..lat_row(
+            target_id,
+            minute_ts,
+            sent,
+            lost,
+            sum,
+            Some(9.0),
+            Some(1100.0),
+        )
+    }
+}
+
+/// The hour adds up the retransmit figures of the minutes that carry them,
+/// counts only those minutes' answered probes as the rate's base, stays NULL
+/// when no minute carried them, and a re-sent minute changes nothing twice.
+#[tokio::test]
+async fn latency_retransmit_figures_roll_up_over_mixed_minutes_and_resend_idempotently() {
+    let db = repo().await;
+    // hour 36000: one old minute (no figures), two reporting ones
+    let old = lat_row(1, 36000, 6, 0, 60.0, Some(9.0), Some(11.0));
+    let m1 = lat_row_rt(1, 36060, 6, 1, 1150.0, 1, 1100.0);
+    let m2 = lat_row_rt(1, 36120, 6, 0, 60.0, 0, 0.0);
+    db.record_latency_minutes("n1", &[old.clone(), m1.clone(), m2.clone()])
+        .await
+        .unwrap();
+
+    let h = lat_hour(&db, "n1", 1, 36000).await;
+    assert_eq!((h.retrans, h.retrans_sum_ms), (Some(1), Some(1100.0)));
+    // answered probes of the two reporting minutes only: 5 + 6
+    assert_eq!(h.retrans_base, Some(11));
+    assert_eq!((h.sent, h.lost, h.rtt_sum_ms), (18, 1, 1270.0));
+
+    // the same report again, twice, and the minute re-sent with other figures
+    for _ in 0..2 {
+        db.record_latency_minutes("n1", &[old.clone(), m1.clone(), m2.clone()])
+            .await
+            .unwrap();
+    }
+    let h = lat_hour(&db, "n1", 1, 36000).await;
+    assert_eq!(
+        (h.retrans, h.retrans_sum_ms, h.retrans_base),
+        (Some(1), Some(1100.0), Some(11))
+    );
+    let m1b = lat_row_rt(1, 36060, 6, 0, 60.0, 0, 0.0);
+    db.record_latency_minutes("n1", &[m1b]).await.unwrap();
+    let h = lat_hour(&db, "n1", 1, 36000).await;
+    assert_eq!(
+        (h.retrans, h.retrans_sum_ms, h.retrans_base),
+        (Some(0), Some(0.0), Some(12))
+    );
+
+    // the minute and 5-minute views read the same figures from the minute rows
+    let minutes = db
+        .query_latency_buckets("n1", LatencyGranularity::Minute1, 36000, 36180)
+        .await
+        .unwrap();
+    assert_eq!(minutes[0].retrans, None, "the old minute is not reported");
+    assert_eq!(minutes[0].retrans_base, None);
+    assert_eq!(
+        (minutes[2].retrans, minutes[2].retrans_base),
+        (Some(0), Some(6))
+    );
+    let five = db
+        .query_latency_buckets("n1", LatencyGranularity::Minute5, 36000, 36300)
+        .await
+        .unwrap();
+    assert_eq!(five.len(), 1);
+    assert_eq!((five[0].retrans, five[0].retrans_base), (Some(0), Some(12)));
+
+    // an hour whose minutes are all old stays NULL, not 0
+    db.record_latency_minutes(
+        "n1",
+        &[lat_row(1, 39600, 6, 0, 60.0, Some(9.0), Some(11.0))],
+    )
+    .await
+    .unwrap();
+    let h = lat_hour(&db, "n1", 1, 39600).await;
+    assert_eq!(
+        (h.retrans, h.retrans_sum_ms, h.retrans_base),
+        (None, None, None)
+    );
+    // ... and turns reported when a reporting minute replaces it
+    db.record_latency_minutes("n1", &[lat_row_rt(1, 39600, 6, 0, 60.0, 0, 0.0)])
+        .await
+        .unwrap();
+    let h = lat_hour(&db, "n1", 1, 39600).await;
+    assert_eq!(
+        (h.retrans, h.retrans_sum_ms, h.retrans_base),
+        (Some(0), Some(0.0), Some(6))
+    );
+
+    // totals (the matrix) and the per-node series carry them too
+    let totals = db
+        .query_latency_totals(&["n1".to_string()], &[1], true, 36000, 40000)
+        .await
+        .unwrap();
+    assert_eq!(
+        (totals[0].retrans, totals[0].retrans_base),
+        (Some(0), Some(18))
+    );
+    let totals = db
+        .query_latency_totals(&["n1".to_string()], &[1], false, 36000, 36180)
+        .await
+        .unwrap();
+    assert_eq!(
+        (totals[0].retrans, totals[0].retrans_base),
+        (Some(0), Some(12))
+    );
+    let series = db
+        .query_latency_target_series(
+            &["n1".to_string()],
+            1,
+            LatencyGranularity::Hour1,
+            36000,
+            40000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(series.len(), 2);
+    assert_eq!(series[0].retrans_base, Some(12));
+
+    // the latest-minute read returns the figures
+    let latest = db.query_latest_latency("n1", 0).await.unwrap();
+    assert_eq!(
+        (latest[0].retrans, latest[0].retrans_sum_ms),
+        (Some(0), Some(0.0))
+    );
+}
+
+/// The retransmit-free maximum: an hour takes the largest over its minutes,
+/// where a minute from a node that reports no retransmits counts with its plain
+/// maximum; a minute whose answers were all retransmits adds nothing; and a
+/// re-sent minute replaces its figure instead of piling up.
+#[tokio::test]
+async fn latency_normal_max_rolls_up_over_mixed_minutes_and_resends_idempotently() {
+    let db = repo().await;
+    // old node (no retransmit data), a reporting minute (normal 30, one
+    // retransmit of 1100), and a reporting minute that was all retransmits
+    let old = lat_row(1, 36000, 6, 0, 300.0, Some(40.0), Some(50.0));
+    let m1 = LatencyMinuteRow {
+        normal_max_ms: Some(30.0),
+        ..lat_row_rt(1, 36060, 6, 0, 1250.0, 1, 1100.0)
+    };
+    let m2 = lat_row_rt(1, 36120, 6, 0, 6600.0, 6, 6600.0);
+    let m2 = LatencyMinuteRow {
+        rtt_max_ms: Some(1300.0),
+        ..m2
+    };
+
+    // only the reporting minutes: the all-retransmit one adds nothing
+    db.record_latency_minutes("n1", &[m1.clone(), m2.clone()])
+        .await
+        .unwrap();
+    let h = lat_hour(&db, "n1", 1, 36000).await;
+    assert_eq!(h.normal_max_ms, Some(30.0));
+    assert_eq!(h.rtt_max_ms, Some(1300.0), "rtt_max keeps every probe");
+
+    // the old minute joins: it counts with its plain maximum (50 > 30)
+    db.record_latency_minutes("n1", std::slice::from_ref(&old))
+        .await
+        .unwrap();
+    let h = lat_hour(&db, "n1", 1, 36000).await;
+    assert_eq!(h.normal_max_ms, Some(50.0));
+
+    // the same report again changes nothing; a re-sent minute replaces its figure
+    for _ in 0..2 {
+        db.record_latency_minutes("n1", &[old.clone(), m1.clone(), m2.clone()])
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        lat_hour(&db, "n1", 1, 36000).await.normal_max_ms,
+        Some(50.0)
+    );
+    let m1b = LatencyMinuteRow {
+        normal_max_ms: Some(22.0),
+        ..m1.clone()
+    };
+    let old_b = lat_row_rt(1, 36000, 6, 0, 300.0, 0, 0.0);
+    let old_b = LatencyMinuteRow {
+        normal_max_ms: Some(18.0),
+        ..old_b
+    };
+    db.record_latency_minutes("n1", &[old_b, m1b])
+        .await
+        .unwrap();
+    assert_eq!(
+        lat_hour(&db, "n1", 1, 36000).await.normal_max_ms,
+        Some(22.0)
+    );
+
+    // 1- and 5-minute buckets follow the same rule from the minute rows
+    let five = db
+        .query_latency_buckets("n1", LatencyGranularity::Minute5, 36000, 36300)
+        .await
+        .unwrap();
+    assert_eq!(five[0].normal_max_ms, Some(22.0));
+    let one = db
+        .query_latency_buckets("n1", LatencyGranularity::Minute1, 36000, 36180)
+        .await
+        .unwrap();
+    assert_eq!(
+        one.iter().map(|b| b.normal_max_ms).collect::<Vec<_>>(),
+        vec![Some(18.0), Some(22.0), None],
+        "the all-retransmit minute has no retransmit-free maximum"
+    );
+
+    // an hour of only an all-retransmit minute stays NULL, not 0
+    db.record_latency_minutes(
+        "n1",
+        &[LatencyMinuteRow {
+            minute_ts: 39600,
+            ..m2.clone()
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(lat_hour(&db, "n1", 1, 39600).await.normal_max_ms, None);
+    // and an hour of old minutes only is its plain maximum
+    db.record_latency_minutes(
+        "n1",
+        &[lat_row(1, 43200, 6, 0, 300.0, Some(40.0), Some(50.0))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        lat_hour(&db, "n1", 1, 43200).await.normal_max_ms,
+        Some(50.0)
+    );
+
+    // the per-node series and the latest-minute read carry it too
+    let series = db
+        .query_latency_target_series(
+            &["n1".to_string()],
+            1,
+            LatencyGranularity::Hour1,
+            36000,
+            40000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(series[0].normal_max_ms, Some(22.0));
+    let latest = db.query_latest_latency("n1", 0).await.unwrap();
+    assert_eq!(latest[0].normal_max_ms, None);
 }
 
 /// The hour keeps the peak and the lost count its average would hide, and a
@@ -7037,6 +7300,206 @@ async fn latency_targets_belong_to_one_group_each() {
             targets: 2
         }]
     );
+}
+
+/// Clearing a group's latency history deletes the minute and hourly rows of its
+/// targets for every node, reports how many, and touches nothing else: not
+/// another group's rows, not the targets.
+#[tokio::test]
+async fn latency_clear_history_removes_only_one_groups_rows() {
+    let db = repo().await;
+    seed_group(&db, 1).await;
+    seed_group(&db, 2).await;
+    let a = db
+        .replace_latency_targets(
+            1,
+            "2026-01-01 00:00:00",
+            &[
+                lat_input(None, "A1", "192.0.2.1"),
+                lat_input(None, "A2", "192.0.2.2"),
+            ],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let b = db
+        .replace_latency_targets(
+            2,
+            "2026-01-01 00:00:00",
+            &[lat_input(None, "B", "192.0.2.3")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // two nodes of group 1 on both of its targets, and one node of group 2
+    for node in ["n1", "n2"] {
+        db.record_latency_minutes(
+            node,
+            &[
+                lat_row(a[0].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0)),
+                lat_row(a[1].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0)),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    db.record_latency_minutes(
+        "n1",
+        &[lat_row(b[0].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0))],
+    )
+    .await
+    .unwrap();
+
+    // 2 nodes x 2 targets, each one minute row and one hourly row
+    assert_eq!(db.clear_latency_history(1).await.unwrap(), 8);
+    for g in [LatencyGranularity::Minute1, LatencyGranularity::Hour1] {
+        let n1 = db.query_latency_buckets("n1", g, 0, 100_000).await.unwrap();
+        assert_eq!(
+            n1.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+            vec![b[0].id],
+            "only the other group's row is left on n1"
+        );
+        assert!(db
+            .query_latency_buckets("n2", g, 0, 100_000)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    // the targets stay
+    assert_eq!(db.list_latency_targets(1).await.unwrap(), a);
+    assert_eq!(db.list_latency_targets(2).await.unwrap(), b);
+    // nothing left to clear, and an unknown group has nothing either
+    assert_eq!(db.clear_latency_history(1).await.unwrap(), 0);
+    assert_eq!(db.clear_latency_history(99).await.unwrap(), 0);
+    assert_eq!(db.clear_latency_history(2).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn latency_clear_node_history_drops_only_that_node_and_group() {
+    let db = repo().await;
+    seed_group(&db, 1).await;
+    seed_group(&db, 2).await;
+    let a = db
+        .replace_latency_targets(
+            1,
+            "2026-01-01 00:00:00",
+            &[
+                lat_input(None, "A1", "192.0.2.1"),
+                lat_input(None, "A2", "192.0.2.2"),
+            ],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let b = db
+        .replace_latency_targets(
+            2,
+            "2026-01-01 00:00:00",
+            &[lat_input(None, "B1", "192.0.2.3")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    for node in ["n1", "n2"] {
+        db.record_latency_minutes(
+            node,
+            &[
+                lat_row(a[0].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0)),
+                lat_row(a[1].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0)),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    db.record_latency_minutes(
+        "n1",
+        &[lat_row(b[0].id, 36000, 6, 0, 60.0, Some(9.0), Some(11.0))],
+    )
+    .await
+    .unwrap();
+
+    // Clearing n1 in group 1 drops n1's 2 targets x (minute + hourly) = 4 rows,
+    // leaving n2 in group 1 and n1's rows in group 2 untouched.
+    assert_eq!(db.clear_node_latency_history(1, "n1").await.unwrap(), 4);
+    for g in [LatencyGranularity::Minute1, LatencyGranularity::Hour1] {
+        let n1 = db.query_latency_buckets("n1", g, 0, 100_000).await.unwrap();
+        assert_eq!(
+            n1.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+            vec![b[0].id],
+            "only group 2's row survives on n1"
+        );
+        let n2 = db.query_latency_buckets("n2", g, 0, 100_000).await.unwrap();
+        assert_eq!(
+            n2.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+            vec![a[0].id, a[1].id],
+            "other node in the same group is untouched"
+        );
+    }
+    // targets stay, and repeating or passing unknown group/node deletes 0
+    assert_eq!(db.list_latency_targets(1).await.unwrap(), a);
+    assert_eq!(db.clear_node_latency_history(1, "n1").await.unwrap(), 0);
+    assert_eq!(
+        db.clear_node_latency_history(1, "missing").await.unwrap(),
+        0
+    );
+    assert_eq!(db.clear_node_latency_history(99, "n2").await.unwrap(), 0);
+}
+
+/// The newest minute a node reported for one target, from the minute table:
+/// per node, within the window, only the asked-for nodes and target.
+#[tokio::test]
+async fn latency_latest_minute_ts_is_per_node_for_one_target() {
+    let db = repo().await;
+    seed_group(&db, 1).await;
+    let a = db
+        .replace_latency_targets(
+            1,
+            "2026-01-01 00:00:00",
+            &[
+                lat_input(None, "A1", "192.0.2.1"),
+                lat_input(None, "A2", "192.0.2.2"),
+            ],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    for (node, target, ts) in [
+        ("n1", a[0].id, 36000),
+        ("n1", a[0].id, 36600),
+        ("n1", a[1].id, 37200),
+        ("n2", a[0].id, 30000),
+    ] {
+        db.record_latency_minutes(
+            node,
+            &[lat_row(target, ts, 6, 0, 60.0, Some(9.0), Some(11.0))],
+        )
+        .await
+        .unwrap();
+    }
+    let nodes = ["n1".to_string(), "n2".to_string(), "n3".to_string()];
+    // each node's newest minute for the target; a node with none is absent
+    assert_eq!(
+        db.query_latest_minute_ts(&nodes, a[0].id, 0).await.unwrap(),
+        vec![("n1".to_string(), 36600), ("n2".to_string(), 30000)]
+    );
+    // the window starts at since_ts, and only the asked-for nodes count
+    assert_eq!(
+        db.query_latest_minute_ts(&nodes, a[0].id, 31000)
+            .await
+            .unwrap(),
+        vec![("n1".to_string(), 36600)]
+    );
+    assert_eq!(
+        db.query_latest_minute_ts(&nodes[..1], a[1].id, 0)
+            .await
+            .unwrap(),
+        vec![("n1".to_string(), 37200)]
+    );
+    assert!(db
+        .query_latest_minute_ts(&[], a[0].id, 0)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 /// The comparison queries: totals per node and target over a window, and one

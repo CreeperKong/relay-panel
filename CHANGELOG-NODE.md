@@ -13,6 +13,177 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-17
+
+Runs against any current panel (still protocol version 4); the panel does not
+need updating for these changes.
+
+### Fixed
+
+- **Reconnecting to the panel could stay slow for good**: after a few dropped
+  control connections the node waited 30 seconds before every later reconnect,
+  even after long healthy stretches. The wait now goes back to 1 second once a
+  connection has stayed up for 15 seconds, and each wait varies by up to ±25%,
+  so a fleet does not reconnect all at once when the panel restarts.
+- **`PANEL_URL` with an upper-case scheme** (`HTTPS://...`): status reports
+  already worked, but the control connection was built from a broken address
+  and never connected, so config pushes, diagnosis and remote upgrades did not
+  reach the node. It now connects like a lower-case URL.
+
+### Changed
+
+- **Disk usage is re-read once a minute** instead of on every status report,
+  so ZFS hosts no longer run `zfs get` every 10 seconds. The panel's disk
+  figures may lag by up to a minute.
+- Internal: UDP sessions record activity without taking a write lock on every
+  packet, and the node checks the message type of diagnose and upgrade
+  commands before acting on them.
+
+## [1.3.5] - 2026-12-08
+
+Runs against any current panel (still protocol version 4); the panel does not
+need updating for these changes.
+
+### Changed
+
+- **Rate-limit waits are spread out**: connections waiting on the same rule's
+  bandwidth limit all computed the same wake-up time, so they woke together and
+  all but one went straight back to sleep. Each wait now runs a random 0-20%
+  longer, which spreads the wake-ups. The configured limits are unchanged.
+- **Installer**: the `UDP_MAX_SESSIONS` note in a new `relay-node.env` now
+  states the real default (30720 with the service's `LimitNOFILE=65536`) and
+  that the setting can only lower the cap; to allow more sessions, raise
+  `LimitNOFILE`.
+
+## [1.3.4] - 2026-12-03
+
+Runs against any current panel (still protocol version 4); the panel does not
+need updating for these fixes.
+
+### Fixed
+
+- **ZFS pools read as nearly empty**: a pool whose data lives in child
+  datasets (for example everything under `tank/wap`, nothing in `tank`
+  itself) showed only the top dataset's own data, such as 1 MB of 39 TB. A ZFS
+  pool is now sized as a whole: from `zfs get used,available <pool>` when the
+  `zfs` command is there (the same figures as `zfs list`, snapshots
+  included), otherwise by adding up its mounted datasets plus the free space
+  they share. Other filesystems are unchanged.
+- **One UDP client could stall every other client on the same port**: a new
+  UDP client's target lookup and connect ran inside the port's single receive
+  loop, so a slow or hanging DNS lookup held up everyone else on that port;
+  likewise a client over its rule's upload limit made the loop wait. Setting
+  up a new UDP session now happens off the receive loop (at most 256 at a time
+  per port, one per client address), its DNS lookup gives up after 5 seconds
+  and moves on to the next target, and the loop never waits on the limiter.
+- **Rate-limit bookkeeping after dropped connections**: a connection that
+  closed while waiting for its turn under a rule's bandwidth limit could leave
+  debt behind that slowed the rule's other connections. Waiting now happens
+  before the bytes are charged, in steps of at most 250 ms, so nothing is
+  charged for data that was never sent.
+- **TCP forwarding could drop a connection on an interrupted system call**
+  (Linux zero-copy path): `splice` now retries on `EINTR`.
+
+### Changed
+
+- **UDP packets over a rule's upload limit are dropped** instead of queued,
+  as a router would. UDP packets a new client sends while its session is
+  still being set up (usually a few milliseconds) are dropped too.
+
+## [1.3.3] - 2026-11-28
+
+Runs against any current panel (still protocol version 4). The host TCP/UDP
+counts show in panel v1.3.6 and later.
+
+### Added
+
+- **Host-level TCP/UDP connection counts (Linux only)**: status reports now
+  carry optional `tcp_connections` (from `/proc/net/snmp` `Tcp: CurrEstab`,
+  covering IPv4 and IPv6 established/close-wait TCP connections) and
+  `udp_connections` (from `/proc/net/sockstat` `UDP: inuse` +
+  `/proc/net/sockstat6` `UDP6: inuse`, covering open IPv4 and IPv6 UDP sockets
+  such as NTP/DNS and active UDP sessions) alongside `active_connections`
+  (relay forwarded connections). Additive fields — no config-protocol version
+  bump, and older panels ignore them.
+
+## [1.3.2] - 2026-11-26
+
+Runs against any current panel (still protocol version 4). Upgrade nodes that
+run on a CPU without AVX2.
+
+### Fixed
+
+- **The amd64 node runs again on CPUs without AVX2** (for example Intel Ivy
+  Bridge and older). node-v1.2.13 to node-v1.3.1 were compiled on a build
+  machine whose compiler targets newer CPUs and stop with "invalid opcode" on
+  such hosts; node-v1.2.12 and older are not affected. Release builds now pin
+  the build machine and the CPU baseline, and the binary is started on an
+  emulated CPU without AVX before it can ship.
+
+## [1.3.1] - 2026-11-24
+
+Runs against any current panel (still protocol version 4). The version jumps
+from 1.2.14 to 1.3.1 to line up with the panel's 1.3 series; no release was
+skipped. Check the `UDP_MAX_SESSIONS` note below if you set it.
+
+### Added
+
+- Optional `TCP_USER_TIMEOUT_MS` environment variable (Linux only, default `0` = disabled, clamped to `10000..=600000` when non-zero) to reap half-open forwarded TCP connections whose transmitted data goes unacknowledged.
+- Startup `INFO` summary logging the resolved node-wide fd budget (`nofile`, `reserve`, `budget`, `tcp_max_connections`, `udp_max_sessions`), and a gentle `INFO` notice (printing only the host name, never credentials or full URL) suggesting HTTPS when `PANEL_URL` points to a non-loopback plaintext `http://` host.
+
+### Changed
+
+- Outbound TCP dialing with `OUTBOUND_BIND_IPV4` now tries every resolved IPv4 address in order before falling back to IPv6 addresses, instead of only trying the first resolved address.
+- Per-address TCP dial attempts now share the single-target 5-second budget so a stalled first address cannot starve later addresses, and multi-target failover enforces a 12-second total dial budget per connection.
+- UDP forwarding now holds a lock-free per-listener traffic counter handle instead of acquiring the global counter lock on every datagram, reducing lock contention under high packet rates while preserving exact traffic accounting across reporting cycles and rule deletion.
+- **Shared node-wide file descriptor budget (new node-level TCP cap):** TCP and UDP now draw from one shared fd budget (`reserve = clamp(nofile/8, 256, 4096)` stays free for listeners, panel reporting, and DNS; `budget = nofile - reserve`). TCP has no fixed sub-share and may use the full `budget` (under the installer's default `LimitNOFILE=65536`, `budget = 61,440` fds = up to 10,240 concurrent Linux splice unlimited connections at 6 fds/conn, or 30,720 rate-limited connections at 2 fds/conn when UDP is idle; optional `TCP_MAX_CONNECTIONS` can tighten this further). UDP stays capped at half of `budget` (30,720 sessions under `LimitNOFILE=65536`).
+  - **Refusal logs:** When the budget is reached, new TCP connections are closed immediately with a rate-limited `WARN` log (`TCP node fd budget reached (budget=... fds, tcp_max_connections=...); refused ... connection(s) ... Raise LimitNOFILE if this is expected traffic.`), and new UDP sessions drop the datagram with `WARN` (`UDP node fd budget reached (udp_max_sessions=..., shared budget=... fds); refused ... new session(s) ... Raise LimitNOFILE.`).
+  - **How to raise the limit:** Increase `LimitNOFILE` for the `relay-node` service (for example, `systemctl edit relay-node` with `[Service]` / `LimitNOFILE=1048576`, followed by `systemctl daemon-reload && systemctl restart relay-node`). The node automatically raises its soft limit up to the hard limit (capped at 1,048,576) at startup.
+  - **`UDP_MAX_SESSIONS` tighten-only behavior:** Previously `UDP_MAX_SESSIONS` could be set higher than the default fd-derived cap; it can now only tighten below the safe `budget / 2` cap. Existing deployments configured with a larger `UDP_MAX_SESSIONS` value will be clamped back to `budget / 2` with a startup warning until `LimitNOFILE` is raised.
+
+### Fixed
+
+- After a rule was deleted, a UDP reply still in flight could put the deleted
+  rule back into the next traffic report, and the panel then rejected that whole
+  report. Late bytes of a deleted rule are now dropped.
+
+## [1.2.14] - 2026-11-22
+
+Runs against any current panel (still protocol version 4). The loopback guard
+below needs panel 1.2.25 or newer to switch it on; with an older panel the node
+behaves as before.
+
+### Security
+
+- For a regular user's rule the node now refuses to connect to a loopback or
+  link-local address, also when the target is a domain name that resolves to
+  one. The check runs on the resolved address before every TCP and UDP
+  connection and in rule diagnostics. Administrators' rules are not restricted.
+
+### Changed
+
+- When the panel rejects the node's token (HTTP 401 / 403) while fetching the
+  configuration, the node keeps forwarding with its cached configuration and
+  retries every five minutes instead of every few seconds; the WebSocket closes
+  the same way.
+- A "config changed" message over the WebSocket now re-fetches the configuration
+  in place instead of reconnecting the socket, and is recognised by its message
+  type only.
+- All requests to the panel share one HTTP client with a five-second connect
+  timeout; the DNS cache holds at most 4096 names; expired UDP sessions are
+  swept once per node instead of once per listener.
+
+## [1.2.13] - 2026-11-21
+
+### Changed
+
+- The latency monitor counts TCP probes whose handshake finished only after one
+  second or more (a retransmitted SYN) separately and reports how many there
+  were, their total time and the slowest handshake that was not one, so the
+  panel can leave them out of the average and the maximum and show a retransmit
+  rate. Round-trip sums, minimum and maximum are unchanged, so an older panel
+  keeps working as before. ICMP probes are not affected.
+
 ## [1.2.12] - 2026-11-15
 
 Runs against any current panel (still protocol version 4). The feature below

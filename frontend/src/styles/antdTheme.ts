@@ -1,62 +1,99 @@
 import type { ThemeConfig } from 'antd';
 
-// RelayPanel — "石墨靛蓝 / Graphite + Indigo" theme.
-// Token-driven: every antd component (buttons, tables, tags, inputs, menu…)
-// picks this up via ConfigProvider, so we don't touch individual components.
-// Layout chrome (sidebar bg, radii, custom tags) lives in styles/theme.css.
+// RelayPanel — "雾感丁香紫 / Soft Muted Lavender + Light Zinc".
+// Integrated light zinc sidebar (#f3f3f5), crisp white elevated surfaces,
+// soft lavender primary accent (#6c5dd8; white text on it is about 5:1).
 export const rpTheme: ThemeConfig = {
   token: {
-    colorPrimary: '#6366f1',
-    colorInfo: '#6366f1',
+    colorPrimary: '#6c5dd8',
+    colorInfo: '#6c5dd8',
+    colorInfoBg: '#f6f5fd',
+    colorInfoBorder: '#e2defb',
     colorSuccess: '#059669',
     colorWarning: '#d97706',
-    colorError: '#ef4444',
-    colorLink: '#6366f1',
+    colorError: '#e11d48',
+    colorLink: '#5b4cc4',
+    colorLinkHover: '#4c3db0',
     borderRadius: 8,
-    colorBgLayout: '#fafafa',
-    // v1.2.5: antd's own text tokens were never set, so table bodies and
-    // <Text type="secondary"> fell back to rgba(0,0,0,0.45) — 2.85:1 on white,
-    // below WCAG AA. Overriding here rather than per component keeps one source
-    // of truth; these mirror the --rp-text* variables in theme.css.
-    colorText: '#18181b',
-    colorTextSecondary: '#4b5563',
-    colorTextTertiary: '#6b7280',
-    colorTextDescription: '#4b5563',
-    colorBorderSecondary: '#ececef',
+    borderRadiusSM: 6,
+    borderRadiusLG: 12,
+    colorBgLayout: '#f6f6f7',
+    colorBgContainer: '#ffffff',
+    colorText: '#09090b',
+    colorTextSecondary: '#52525b',
+    colorTextTertiary: '#71717a',
+    colorTextDescription: '#52525b',
+    colorBorder: '#e4e4e7',
+    colorBorderSecondary: '#ececee',
     fontWeightStrong: 500,
     fontFamily:
-      '"Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", ' +
-      '"PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif',
+      '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", ' +
+      '"Helvetica Neue", Arial, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", ' +
+      '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+    fontFamilyCode:
+      '"JetBrains Mono", "Cascadia Mono", "Cascadia Code", "SF Mono", ui-monospace, ' +
+      'Menlo, Consolas, monospace',
   },
   components: {
-    // Dark graphite sidebar: transparent items so the Sider's #18181b shows
-    // through, indigo-tinted selection instead of antd's solid blue bar.
     Menu: {
-      darkItemBg: 'transparent',
-      darkSubMenuItemBg: 'transparent',
-      darkItemColor: '#a1a1aa',
-      darkItemHoverColor: '#fafafa',
-      darkItemHoverBg: 'rgba(255,255,255,0.05)',
-      darkItemSelectedBg: 'rgba(99,102,241,0.18)',
-      darkItemSelectedColor: '#c7d2fe',
+      itemBg: 'transparent',
+      subMenuItemBg: 'transparent',
+      itemColor: '#27272a',
+      itemHoverColor: '#09090b',
+      itemHoverBg: 'rgba(24, 24, 27, 0.06)',
+      itemSelectedBg: '#ffffff',
+      itemSelectedColor: '#09090b',
+      activeBarBorderWidth: 0,
+      itemBorderRadius: 8,
+      itemMarginInline: 10,
+      itemMarginBlock: 3,
+      itemHeight: 37,
     },
-    // Flat buttons — drop antd's default control shadow for a cleaner look.
     Button: {
       primaryShadow: 'none',
       defaultShadow: 'none',
       dangerShadow: 'none',
+      fontWeight: 500,
+      controlHeight: 34,
+      controlHeightLG: 42,
+      controlHeightSM: 28,
+    },
+    Input: {
+      controlHeight: 34,
+      controlHeightLG: 42,
+      activeShadow: '0 0 0 3px rgba(108, 93, 216, 0.14)',
+    },
+    InputNumber: {
+      controlHeight: 34,
+      activeShadow: '0 0 0 3px rgba(108, 93, 216, 0.14)',
+    },
+    Select: {
+      controlHeight: 34,
+      controlHeightLG: 42,
     },
     Card: {
       borderRadiusLG: 12,
+      headerFontSize: 15,
+    },
+    Tooltip: {
+      colorBgSpotlight: '#18181b',
+      borderRadius: 8,
     },
     Table: {
       headerBg: '#fafafa',
-      rowHoverBg: '#f5f5ff',
-      borderColor: '#ececef',
+      headerColor: '#71717a',
+      rowHoverBg: '#fafafa',
+      borderColor: '#f0f0f2',
+    },
+    Modal: {
+      borderRadiusLG: 14,
     },
     Layout: {
-      bodyBg: '#fafafa',
-      headerBg: '#ffffff',
+      bodyBg: '#f6f6f7',
+      headerBg: 'rgba(255, 255, 255, 0.90)',
+      siderBg: '#ecedf0',
+      triggerBg: '#ecedf0',
+      triggerColor: '#3f3f46',
     },
   },
 };

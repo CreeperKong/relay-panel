@@ -602,7 +602,7 @@ async fn send_batch(config: &NodeConfig, batch: &PendingBatch) -> BatchOutcome {
     };
 
     let url = format!("{}/api/v1/node/report_traffic", config.panel_url);
-    let client = reqwest::Client::new();
+    let client = crate::poller::http_client();
     match client
         .post(&url)
         .timeout(TRAFFIC_REPORT_TIMEOUT)
@@ -739,7 +739,7 @@ impl NodeMetrics {
             network_interface: RwLock::new(selected),
             last_net: Mutex::new(HashMap::new()),
             last_net_at: Mutex::new(None),
-            disk_collector: crate::disks::DiskCollector::default(),
+            disk_collector: crate::disks::DiskCollector::with_ttl(crate::disks::DISK_CACHE_TTL),
             public_ipv4: RwLock::new(None),
             public_ipv6: RwLock::new(None),
         }
@@ -1214,6 +1214,7 @@ pub async fn report_status(
 ) {
     let snap = metrics.snapshot().await;
     let active_connections = connections.current().await;
+    let (tcp_connections, udp_connections) = crate::sysconns::read_system_connections();
     // node-v1.2.12: finished latency minutes not yet acknowledged. They stay in
     // the monitor until a report carrying them is accepted (below), so a failed
     // report just sends them again with the next one.
@@ -1268,15 +1269,19 @@ pub async fn report_status(
         // After node-v1.2.9: every local disk, not just `/`.
         disks: snap.disk_list,
         latency: latency_samples.clone(),
+        tcp_connections,
+        udp_connections,
     };
 
     // debug, not info: this runs every poll cycle (default 10s). Keeping it
     // at info floods the log with one line per cycle on a healthy node.
     tracing::debug!(
-        "report_status: cpu={:.1}% mem={:.1}% conns={} sys_up={}s proc_up={}s disk={} ip={}",
+        "report_status: cpu={:.1}% mem={:.1}% conns={} (sys_tcp={:?} sys_udp={:?}) sys_up={}s proc_up={}s disk={} ip={}",
         report.cpu_usage,
         report.mem_usage,
         report.active_connections,
+        report.tcp_connections,
+        report.udp_connections,
         report.uptime_secs,
         report.process_uptime_secs.unwrap_or(0),
         report
@@ -1287,7 +1292,7 @@ pub async fn report_status(
     );
 
     let url = format!("{}/api/v1/node/report_status", config.panel_url);
-    let client = reqwest::Client::new();
+    let client = crate::poller::http_client();
     // v0.3.9: check the response so a rejected status report (invalid/rotated
     // token, DB error) is surfaced instead of silently fire-and-forget. Unlike
     // report_traffic there's nothing to retry here (status is ephemeral), but
@@ -1787,6 +1792,7 @@ mod tests {
                 download_limit_bps: None,
                 max_connections: None,
                 proxy_protocol: Default::default(),
+                block_local_targets: false,
             })
             .collect();
         let cfg = NodeConfigResponse {

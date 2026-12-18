@@ -6,7 +6,7 @@ import type { NodeDisplayRow } from '../../api/types';
 import { NodeResourceBar, NodeDiskBar } from './NodeResourceBar';
 import { formatBps, formatBytes, formatUptime } from '../../utils/format';
 import { versionRelation, versionTagColor } from '../../utils/version';
-import { NetworkCell, cpuTooltip, memTooltip, wsDownTag } from './shared';
+import { NetworkCell, cpuTooltip, memTooltip, wsDownTag, connectionsTooltip } from './shared';
 import { resolveNodeUpgrade } from './upgrade';
 import { nodeDesktopColumnWidths } from './tableLayout';
 import { UPGRADE_COL_CLASS } from './upgradeAlign';
@@ -52,11 +52,11 @@ export function NodeDesktopTable({ rows, panelProtocol, latestNodeVersion, nodeV
         }
         return r.online ? (
           <>
-            <Tag color="green">{t('online')}</Tag>
+            <Tag color="green"><span className="rp-status-dot is-online" aria-hidden="true" />{t('online')}</Tag>
             {wsDownTag(r, t)}
           </>
         ) : (
-          <Tag>{t('offline')}</Tag>
+          <Tag><span className="rp-status-dot is-offline" aria-hidden="true" />{t('offline')}</Tag>
         );
       },
     },
@@ -117,7 +117,7 @@ export function NodeDesktopTable({ rows, panelProtocol, latestNodeVersion, nodeV
             return (
               <Tooltip title={t('nodeUpgradeTip').replace('{v}', latestNodeVersion)}>
                 <span role="img" aria-label={t('nodeUpgradeTip').replace('{v}', latestNodeVersion)}>
-                  <CloudDownloadOutlined style={{ color: 'var(--ant-color-primary, #6366f1)' }} />
+                  <CloudDownloadOutlined style={{ color: 'var(--ant-color-primary, #18181b)' }} />
                 </span>
               </Tooltip>
             );
@@ -135,7 +135,11 @@ export function NodeDesktopTable({ rows, panelProtocol, latestNodeVersion, nodeV
     },
     {
       title: t('connections'), dataIndex: 'connections', key: 'connections', width: 70,
-      render: (v: number) => <span className="rp-mono">{v || 0}</span>,
+      render: (v: number, r: NodeDisplayRow) => (
+        <Tooltip title={connectionsTooltip(r, t)}>
+          <span className={`rp-count-pill${!v ? ' is-zero' : ''}`}>{v || 0}</span>
+        </Tooltip>
+      ),
     },
     {
       title: 'CPU', key: 'cpu', width: nodeDesktopColumnWidths.cpu,
@@ -152,13 +156,17 @@ export function NodeDesktopTable({ rows, panelProtocol, latestNodeVersion, nodeV
     {
       title: `${t('uploadRate')}/${t('downloadRate')}`, key: 'rate', width: nodeDesktopColumnWidths.rate,
       render: (_: unknown, r: NodeDisplayRow) => (
-        <span className="rp-mono rp-node-throughput">{formatBps(r.upload_bps)} / {formatBps(r.download_bps)}</span>
+        <span className="rp-mono rp-node-throughput" style={{ color: '#18181b', fontWeight: 500 }}>
+          {formatBps(r.upload_bps)} / {formatBps(r.download_bps)}
+        </span>
       ),
     },
     {
       title: `${t('totalUpload')}/${t('totalDownload')}`, key: 'traffic', width: nodeDesktopColumnWidths.traffic,
       render: (_: unknown, r: NodeDisplayRow) => (
-        <span className="rp-mono rp-node-throughput">{formatBytes(r.boot_upload_bytes)} / {formatBytes(r.boot_download_bytes)}</span>
+        <span className="rp-mono rp-node-throughput" style={{ color: '#52525b' }}>
+          {formatBytes(r.boot_upload_bytes)} / {formatBytes(r.boot_download_bytes)}
+        </span>
       ),
     },
     {
@@ -189,7 +197,7 @@ export function NodeDesktopTable({ rows, panelProtocol, latestNodeVersion, nodeV
             okButtonProps={{ danger: true }}
             onConfirm={() => onDelete(r)}
           >
-            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={t('removeNodeTitle')} />
           </Popconfirm>
         ),
     });

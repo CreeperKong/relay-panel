@@ -94,6 +94,116 @@ pub async fn put_group_latency_config(
     }
 }
 
+/// What clearing a group's latency history removed.
+#[derive(Debug, Serialize)]
+pub struct ClearedLatencyHistory {
+    /// Minute and hourly rows deleted, all nodes together.
+    pub deleted: u64,
+}
+
+/// Delete the latency history (minute and hourly rows, every node) of every
+/// target of one group. The targets, the probe interval, each node's on/off
+/// switch and what the nodes reported they cannot probe stay as they are.
+pub async fn delete_group_latency_history(
+    admin: AdminOnly,
+    State(state): State<AppState>,
+    Path(group_id): Path<i64>,
+) -> Json<ApiResponse<ClearedLatencyHistory>> {
+    match group_name(&state, group_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Json(err(404, "分组不存在")),
+        Err(()) => return Json(err(500, "数据库错误")),
+    }
+    match state.db.clear_latency_history(group_id).await {
+        Ok(deleted) => {
+            let label = crate::service::audit::group_label(&state, group_id).await;
+            crate::service::audit::record(
+                &state,
+                Some(admin.user_id),
+                "clear_latency_history",
+                "group",
+                group_id,
+                &format!("分组 {} / 清空延迟历史（{} 条）", label, deleted),
+            )
+            .await;
+            Json(ApiResponse::success(ClearedLatencyHistory { deleted }))
+        }
+        Err(e) => {
+            tracing::error!("delete_group_latency_history: db error: {}", e);
+            Json(err(500, "数据库错误"))
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteNodeLatencyHistoryQuery {
+    pub group_id: Option<i64>,
+}
+
+/// Delete the latency history (minute and hourly rows) of one node for every
+/// target of its group. Other nodes' history, the group's targets and probe
+/// interval, this node's on/off switch and what it reported it cannot probe
+/// all stay as they are.
+pub async fn delete_node_latency_history(
+    admin: AdminOnly,
+    State(state): State<AppState>,
+    Path(node_id): Path<String>,
+    Query(q): Query<DeleteNodeLatencyHistoryQuery>,
+) -> Json<ApiResponse<ClearedLatencyHistory>> {
+    let node_id = node_id.trim();
+    if node_id.is_empty() || node_id.contains(':') {
+        return Json(err(400, "无效的节点 ID"));
+    }
+    let db = state.db.as_ref();
+    let group_id = if let Some(gid) = q.group_id {
+        let status_key = format!("node_status:{}:{}", gid, node_id);
+        match db.get(&status_key).await {
+            Ok(Some(_)) => gid,
+            Ok(None) => return Json(err(404, "节点不存在")),
+            Err(e) => {
+                tracing::error!("delete_node_latency_history: status lookup failed: {}", e);
+                return Json(err(500, "数据库错误"));
+            }
+        }
+    } else {
+        match latency::find_node_status(db, node_id).await {
+            Ok(Some((gid, _))) => gid,
+            Ok(None) => return Json(err(404, "节点不存在")),
+            Err(e) => {
+                tracing::error!("delete_node_latency_history: status lookup failed: {}", e);
+                return Json(err(500, "数据库错误"));
+            }
+        }
+    };
+    match db.clear_node_latency_history(group_id, node_id).await {
+        Ok(deleted) => {
+            let group_label = crate::service::audit::group_label(&state, group_id).await;
+            let label_key = format!("node_label:{}:{}", group_id, node_id);
+            let node_display = match db.get(&label_key).await {
+                Ok(Some(lbl)) if !lbl.trim().is_empty() => format!("{} ({})", lbl.trim(), node_id),
+                _ => node_id.to_string(),
+            };
+            crate::service::audit::record(
+                &state,
+                Some(admin.user_id),
+                "clear_latency_history",
+                "node",
+                node_id,
+                &format!(
+                    "分组 {} / 节点 {} / 清空延迟历史（{} 条）",
+                    group_label, node_display, deleted
+                ),
+            )
+            .await;
+            Json(ApiResponse::success(ClearedLatencyHistory { deleted }))
+        }
+        Err(e) => {
+            tracing::error!("delete_node_latency_history: db error: {}", e);
+            Json(err(500, "数据库错误"))
+        }
+    }
+}
+
 /// Every group that has targets, with how many: what the node-status page
 /// needs to decide where to show the monitor button and icon.
 pub async fn get_latency_groups(
@@ -198,7 +308,11 @@ pub async fn get_node_latency(
             (
                 db.query_latency_buckets(&node_id, granularity, since, until)
                     .await?,
-                db.query_latest_latency(&node_id, now_ts - latency::ACCEPT_WINDOW_SECS)
+                // The newest minute whatever its age, within the 48 hours the
+                // minute table holds: a node that went quiet keeps showing when
+                // it last reported, and the page greys the reading by its age
+                // instead of colouring it from the range figures.
+                db.query_latest_latency(&node_id, now_ts - latency::MINUTE_RETENTION_SECS)
                     .await?,
             )
         } else {
@@ -350,16 +464,23 @@ pub async fn get_group_latency(
         let totals = db
             .query_latency_totals(&node_ids, &target_ids, hourly, matrix_since, until)
             .await?;
-        let buckets = match selected {
+        let (buckets, newest) = match selected {
             Some(t) => {
-                db.query_latency_target_series(&node_ids, t, granularity, since, until)
-                    .await?
+                let buckets = db
+                    .query_latency_target_series(&node_ids, t, granularity, since, until)
+                    .await?;
+                // The real time of each node's newest minute, whatever the
+                // chart's bucket: all the minute table holds is 48 hours.
+                let newest = db
+                    .query_latest_minute_ts(&node_ids, t, now_ts - latency::MINUTE_RETENTION_SECS)
+                    .await?;
+                (buckets, newest)
             }
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
-        Ok::<_, crate::db::error::DbError>((totals, buckets))
+        Ok::<_, crate::db::error::DbError>((totals, buckets, newest))
     };
-    let (totals, buckets) = match query.await {
+    let (totals, buckets, newest) = match query.await {
         Ok(v) => v,
         Err(e) => {
             tracing::error!("get_group_latency: query failed: {}", e);
@@ -377,7 +498,7 @@ pub async fn get_group_latency(
         since,
         until,
         matrix: latency::build_matrix(&totals),
-        series: latency::build_group_series(&nodes, &buckets),
+        series: latency::build_group_series(&nodes, &buckets, &newest),
         targets,
         nodes,
         target_id: selected,
@@ -586,8 +707,10 @@ mod tests {
             ("GET", "/admin/groups/5/latency/config"),
             ("PUT", "/admin/groups/5/latency/config"),
             ("GET", "/admin/groups/5/latency"),
+            ("DELETE", "/admin/groups/5/latency/history"),
             ("GET", "/admin/latency/groups"),
             ("GET", "/admin/nodes/n1/latency"),
+            ("DELETE", "/admin/nodes/n1/latency/history"),
         ] {
             assert_eq!(
                 status_of(&state, method, uri, &bob, body).await,
@@ -595,11 +718,21 @@ mod tests {
                 "{method} {uri}"
             );
         }
+        // a refused request deletes nothing and leaves no audit entry
+        assert_eq!(
+            state
+                .db
+                .count_audit_log(Some("clear_latency_history"))
+                .await
+                .unwrap(),
+            0
+        );
         let root = sign_token(1);
         for (method, uri, b) in [
             ("GET", "/admin/groups/5/latency/config", ""),
             ("PUT", "/admin/groups/5/latency/config", body),
             ("GET", "/admin/groups/5/latency", ""),
+            ("DELETE", "/admin/groups/5/latency/history", ""),
             ("GET", "/admin/latency/groups", ""),
         ] {
             assert_eq!(
@@ -940,6 +1073,9 @@ mod tests {
             rtt_sum_ms: avg * answered as f64,
             rtt_min_ms: (answered > 0).then_some(avg - 1.0),
             rtt_max_ms: (answered > 0).then_some(avg + 5.0),
+            retrans: None,
+            retrans_sum_ms: None,
+            normal_max_ms: None,
         }
     }
 
@@ -1013,6 +1149,11 @@ mod tests {
         );
         assert_eq!(d.series[0].points[2].loss, 100.0);
         assert_eq!(d.summary[0].avg, Some(15.0));
+        // min of the buckets' minimums, max of their maximums (row(): avg - 1, avg + 5)
+        assert_eq!(
+            (d.summary[0].min, d.summary[0].max),
+            (Some(9.0), Some(25.0))
+        );
         assert_eq!(d.summary[0].loss.map(|l| (l * 10.0).round()), Some(333.0));
         assert_eq!(
             d.summary[0].latest, None,
@@ -1086,6 +1227,9 @@ mod tests {
             rtt_sum_ms: 60.0 - 10.0 * f64::from(lost),
             rtt_min_ms: 9.0,
             rtt_max_ms: 11.0,
+            retrans: None,
+            retrans_sum_ms: None,
+            normal_max_ms: None,
             unsupported: false,
         };
         let report = |node_id: Option<&str>, latency: Vec<LatencySample>| StatusReport {
@@ -1117,6 +1261,8 @@ mod tests {
             mem_used: None,
             disks: vec![],
             latency,
+            tcp_connections: None,
+            udp_connections: None,
         };
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("Authorization", "Bearer tok-5".parse().unwrap());
@@ -1241,6 +1387,8 @@ mod tests {
             mem_used: None,
             disks: vec![],
             latency,
+            tcp_connections: None,
+            udp_connections: None,
         }
     }
 
@@ -1294,6 +1442,9 @@ mod tests {
                     rtt_sum_ms: 60.0,
                     rtt_min_ms: 9.0,
                     rtt_max_ms: 11.0,
+                    retrans: None,
+                    retrans_sum_ms: None,
+                    normal_max_ms: None,
                     unsupported: false,
                 },
                 LatencySample {
@@ -1304,6 +1455,9 @@ mod tests {
                     rtt_sum_ms: 0.0,
                     rtt_min_ms: 0.0,
                     rtt_max_ms: 0.0,
+                    retrans: None,
+                    retrans_sum_ms: None,
+                    normal_max_ms: None,
                     unsupported: true,
                 },
             ]
@@ -1428,6 +1582,297 @@ mod tests {
 
     /// Deleting a device group takes its targets, their minute and hourly
     /// history and its interval with it; another group's are untouched.
+    /// Clearing a group's history removes the minute and hourly rows of its
+    /// targets for every node and nothing else: not another group's rows, not
+    /// the targets or the interval, not a node's on/off switch or the targets it
+    /// reported it cannot probe. It is audited with the group named, an unknown
+    /// group is a 404 that changes nothing, and clearing twice is harmless.
+    #[tokio::test]
+    async fn clearing_a_groups_history_removes_only_its_rows() {
+        let (state, pool) = test_state().await;
+        seed_group(&pool, 5, "in").await;
+        seed_group(&pool, 6, "in").await;
+        let a = save_ids(
+            &state,
+            5,
+            vec![
+                target("A1", "192.0.2.1", Some(443)),
+                target("A2", "192.0.2.2", Some(443)),
+            ],
+        )
+        .await;
+        let b = save_ids(&state, 6, vec![target("B", "192.0.2.3", Some(443))]).await;
+        add_status(&state, 5, "n1", "1.2.12", &[a[1]]).await;
+        state.db.set("latency_off:5:n2", "1").await.unwrap();
+        let status_before = state.db.get("node_status:5:n1").await.unwrap();
+        let t = minute_now(2);
+        // two nodes of group 5 on two targets, and one node of group 6
+        for node in ["n1", "n2"] {
+            state
+                .db
+                .record_latency_minutes(node, &[row(a[0], t, 0, 10.0), row(a[1], t, 0, 12.0)])
+                .await
+                .unwrap();
+        }
+        state
+            .db
+            .record_latency_minutes("n3", &[row(b[0], t, 0, 20.0)])
+            .await
+            .unwrap();
+        let targets_before = state.db.list_latency_targets(5).await.unwrap();
+
+        // an unknown group: 404, nothing deleted, nothing audited
+        let Json(r) = delete_group_latency_history(admin(), State(state.clone()), Path(99)).await;
+        assert_eq!(r.code, 404);
+        assert_eq!(
+            state
+                .db
+                .count_audit_log(Some("clear_latency_history"))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!state
+            .db
+            .query_latency_buckets("n1", LatencyGranularity::Minute1, 0, i64::MAX)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let Json(r) = delete_group_latency_history(admin(), State(state.clone()), Path(5)).await;
+        assert_eq!(r.code, 0, "{}", r.message);
+        // 2 nodes x 2 targets, each one minute row and one hourly row
+        assert_eq!(r.data.unwrap().deleted, 8);
+
+        for node in ["n1", "n2"] {
+            for g in [LatencyGranularity::Minute1, LatencyGranularity::Hour1] {
+                assert!(
+                    state
+                        .db
+                        .query_latency_buckets(node, g, 0, i64::MAX)
+                        .await
+                        .unwrap()
+                        .is_empty(),
+                    "{node} {g:?}"
+                );
+            }
+        }
+        // another group's rows survive
+        for g in [LatencyGranularity::Minute1, LatencyGranularity::Hour1] {
+            let left = state
+                .db
+                .query_latency_buckets("n3", g, 0, i64::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                left.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+                vec![b[0]]
+            );
+        }
+        // targets, interval, the switch and the "cannot probe" list are untouched
+        assert_eq!(
+            state.db.list_latency_targets(5).await.unwrap(),
+            targets_before
+        );
+        assert!(state
+            .db
+            .get(&crate::service::latency::interval_key(5))
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            state.db.get("latency_off:5:n2").await.unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            state.db.get("node_status:5:n1").await.unwrap(),
+            status_before
+        );
+
+        // on the audit trail with the group named
+        assert_eq!(
+            state
+                .db
+                .count_audit_log(Some("clear_latency_history"))
+                .await
+                .unwrap(),
+            1
+        );
+        let (target_type, detail): (String, String) = sqlx::query_as(
+            "SELECT target_type, detail FROM audit_log WHERE action = 'clear_latency_history'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(target_type, "group");
+        assert!(
+            detail.contains("group-5") && detail.contains("清空延迟历史"),
+            "{detail}"
+        );
+
+        // nothing left to clear: harmless, reports zero
+        let Json(r) = delete_group_latency_history(admin(), State(state.clone()), Path(5)).await;
+        assert_eq!((r.code, r.data.unwrap().deleted), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn clear_node_history_drops_only_that_node_and_is_audited() {
+        let (state, pool) = test_state().await;
+        seed_group(&pool, 5, "in").await;
+        seed_group(&pool, 6, "in").await;
+        let a = save_ids(
+            &state,
+            5,
+            vec![
+                target("A1", "192.0.2.1", Some(443)),
+                target("A2", "192.0.2.2", Some(443)),
+            ],
+        )
+        .await;
+        let b = save_ids(&state, 6, vec![target("B1", "192.0.2.3", Some(443))]).await;
+        add_status(&state, 5, "n1", "1.2.12", &[a[0]]).await;
+        add_status(&state, 5, "n2", "1.2.12", &[]).await;
+        add_status(&state, 6, "n1", "1.2.12", &[]).await;
+        state.db.set("node_label:5:n1", "HK-Edge-1").await.unwrap();
+        state.db.set("latency_off:5:n1", "1").await.unwrap();
+        let status_before = state.db.get("node_status:5:n1").await.unwrap();
+
+        let t = minute_now(2);
+        for node in ["n1", "n2"] {
+            state
+                .db
+                .record_latency_minutes(node, &[row(a[0], t, 0, 10.0), row(a[1], t, 0, 12.0)])
+                .await
+                .unwrap();
+        }
+        state
+            .db
+            .record_latency_minutes("n1", &[row(b[0], t, 0, 20.0)])
+            .await
+            .unwrap();
+        let targets_before = state.db.list_latency_targets(5).await.unwrap();
+
+        // invalid node_id: 400
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("bad:id".into()),
+            Query(DeleteNodeLatencyHistoryQuery::default()),
+        )
+        .await;
+        assert_eq!(r.code, 400);
+
+        // unknown node or wrong group: 404, nothing deleted, nothing audited
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("missing".into()),
+            Query(DeleteNodeLatencyHistoryQuery::default()),
+        )
+        .await;
+        assert_eq!(r.code, 404);
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("n2".into()),
+            Query(DeleteNodeLatencyHistoryQuery { group_id: Some(6) }),
+        )
+        .await;
+        assert_eq!(r.code, 404);
+        assert_eq!(
+            state
+                .db
+                .count_audit_log(Some("clear_latency_history"))
+                .await
+                .unwrap(),
+            0
+        );
+
+        // Clear n1 in group 5 only -> 2 targets x (minute + hourly) = 4 rows
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("n1".into()),
+            Query(DeleteNodeLatencyHistoryQuery { group_id: Some(5) }),
+        )
+        .await;
+        assert_eq!(r.code, 0, "{}", r.message);
+        assert_eq!(r.data.unwrap().deleted, 4);
+
+        // n1's group 6 row survives; n2's group 5 rows survive
+        for g in [LatencyGranularity::Minute1, LatencyGranularity::Hour1] {
+            let n1_left = state
+                .db
+                .query_latency_buckets("n1", g, 0, i64::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                n1_left.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+                vec![b[0]],
+                "group 6 history on n1 survives ({g:?})"
+            );
+            let n2_left = state
+                .db
+                .query_latency_buckets("n2", g, 0, i64::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                n2_left.iter().map(|x| x.target_id).collect::<Vec<_>>(),
+                vec![a[0], a[1]],
+                "other node n2 in group 5 survives ({g:?})"
+            );
+        }
+
+        // targets, switch, and status stay untouched
+        assert_eq!(
+            state.db.list_latency_targets(5).await.unwrap(),
+            targets_before
+        );
+        assert_eq!(
+            state.db.get("latency_off:5:n1").await.unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            state.db.get("node_status:5:n1").await.unwrap(),
+            status_before
+        );
+
+        // audit entry names the node label and group
+        let (target_type, detail): (String, String) = sqlx::query_as(
+            "SELECT target_type, detail FROM audit_log WHERE action = 'clear_latency_history'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(target_type, "node");
+        assert!(
+            detail.contains("group-5")
+                && detail.contains("HK-Edge-1")
+                && detail.contains("清空延迟历史"),
+            "{detail}"
+        );
+
+        // clearing n2 without explicit group_id resolves via find_node_status
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("n2".into()),
+            Query(DeleteNodeLatencyHistoryQuery::default()),
+        )
+        .await;
+        assert_eq!((r.code, r.data.unwrap().deleted), (0, 4));
+
+        // repeating is harmless and returns 0
+        let Json(r) = delete_node_latency_history(
+            admin(),
+            State(state.clone()),
+            Path("n2".into()),
+            Query(DeleteNodeLatencyHistoryQuery { group_id: Some(5) }),
+        )
+        .await;
+        assert_eq!((r.code, r.data.unwrap().deleted), (0, 0));
+    }
+
     #[tokio::test]
     async fn deleting_a_group_removes_its_latency_data() {
         let (state, pool) = test_state().await;
@@ -1506,6 +1951,128 @@ mod tests {
         )
         .await;
         r
+    }
+
+    /// A node that stopped reporting still has its newest minute in the summary,
+    /// with its real age, so the page can say "no new data, last at ..." instead
+    /// of "no data"; only a target it never reported (within 48 hours) has none.
+    #[tokio::test]
+    async fn the_summary_keeps_the_newest_minute_of_a_node_that_went_quiet() {
+        let (state, pool) = test_state().await;
+        seed_group(&pool, 5, "in").await;
+        let ids = save_ids(
+            &state,
+            5,
+            vec![
+                target("A", "192.0.2.1", Some(443)),
+                target("B", "192.0.2.2", Some(443)),
+                target("C", "192.0.2.3", Some(443)),
+            ],
+        )
+        .await;
+        add_status(&state, 5, "n1", "1.2.12", &[]).await;
+        state
+            .db
+            .record_latency_minutes(
+                "n1",
+                &[
+                    // A: last heard 15 minutes ago (older minutes before it)
+                    row(ids[0], minute_now(40), 0, 11.0),
+                    row(ids[0], minute_now(15), 0, 21.0),
+                    // B: last heard two hours ago
+                    row(ids[1], minute_now(120), 0, 31.0),
+                ],
+            )
+            .await
+            .unwrap();
+        let r = query(&state, "n1", "24h", "1h").await;
+        let d = r.data.unwrap();
+        let by = |id: i64| d.summary.iter().find(|s| s.target_id == id).unwrap();
+        assert_eq!(by(ids[0]).latest_ts, Some(minute_now(15)));
+        assert_eq!(by(ids[0]).latest, Some(21.0));
+        assert_eq!(by(ids[1]).latest_ts, Some(minute_now(120)));
+        assert_eq!(by(ids[1]).latest, Some(31.0));
+        // never reported: nothing, and that stays "no data"
+        assert_eq!((by(ids[2]).latest_ts, by(ids[2]).latest), (None, None));
+    }
+
+    /// Each group line carries the real time of the node's newest minute for
+    /// the chosen target, so a page can tell a node that went quiet 15 minutes
+    /// ago from one that is current even when the chart is hourly and the last
+    /// hourly bucket (the current hour) is the same for both.
+    #[tokio::test]
+    async fn group_lines_carry_the_nodes_newest_minute_whatever_the_granularity() {
+        let (state, pool) = test_state().await;
+        seed_group(&pool, 5, "in").await;
+        seed_group(&pool, 6, "in").await;
+        let ids = save_ids(
+            &state,
+            5,
+            vec![
+                target("A", "192.0.2.1", Some(443)),
+                target("B", "192.0.2.2", Some(443)),
+            ],
+        )
+        .await;
+        let other = save_ids(&state, 6, vec![target("C", "192.0.2.60", Some(443))]).await;
+        for n in ["quiet", "live", "never"] {
+            add_status(&state, 5, n, "1.2.12", &[]).await;
+        }
+        add_status(&state, 6, "elsewhere", "1.2.12", &[]).await;
+        let rec = |node: &'static str, t: i64, back: i64| {
+            let state = state.clone();
+            async move {
+                state
+                    .db
+                    .record_latency_minutes(node, &[row(t, minute_now(back), 0, 20.0)])
+                    .await
+                    .unwrap();
+            }
+        };
+        // quiet: its last minute for target A was 15 minutes ago (an older one
+        // before it must not be picked), live: a minute ago
+        rec("quiet", ids[0], 40).await;
+        rec("quiet", ids[0], 15).await;
+        rec("live", ids[0], 1).await;
+        // another target of the same node, and another group's node: not A's time
+        rec("quiet", ids[1], 2).await;
+        rec("elsewhere", other[0], 1).await;
+
+        let hourly = Query(GroupLatencyQuery {
+            range: "24h".into(),
+            granularity: "1h".into(),
+            target_id: Some(ids[0]),
+        });
+        let Json(r) = get_group_latency(admin(), State(state.clone()), Path(5), hourly).await;
+        assert_eq!(r.code, 0, "{}", r.message);
+        let d = r.data.unwrap();
+        assert_eq!(d.granularity, "1h");
+        let ts = |n: &str| d.series.iter().find(|s| s.node_id == n).unwrap().latest_ts;
+        assert_eq!(ts("quiet"), Some(minute_now(15)));
+        assert_eq!(ts("live"), Some(minute_now(1)));
+        assert_eq!(ts("never"), None);
+        // the hourly line itself cannot tell them apart: both have a point in the
+        // current hour (or the one before it), none of them the minute
+        let quiet = d.series.iter().find(|s| s.node_id == "quiet").unwrap();
+        assert!(!quiet.points.is_empty());
+        let json = serde_json::to_value(quiet).unwrap();
+        assert_eq!(json["latest_ts"], serde_json::json!(minute_now(15)));
+
+        // the chosen target decides: B's newest minute for the same node
+        let Json(r) = get_group_latency(
+            admin(),
+            State(state.clone()),
+            Path(5),
+            Query(GroupLatencyQuery {
+                range: "24h".into(),
+                granularity: "1h".into(),
+                target_id: Some(ids[1]),
+            }),
+        )
+        .await;
+        let d = r.data.unwrap();
+        let ts = |n: &str| d.series.iter().find(|s| s.node_id == n).unwrap().latest_ts;
+        assert_eq!((ts("quiet"), ts("live")), (Some(minute_now(2)), None));
     }
 
     /// The comparison: every node of the group against every target, averaged
@@ -1671,6 +2238,78 @@ mod tests {
                 .unwrap()
                 .monitoring_off
         );
+    }
+
+    /// Retransmit figures reach every response next to the loss: the average
+    /// leaves the retransmits out, the rate is over the answered probes of the
+    /// reporting rows, and a node that never reports them gets null, not 0.
+    #[tokio::test]
+    async fn responses_carry_the_retransmit_rate_beside_the_loss() {
+        let (state, pool) = test_state().await;
+        seed_group(&pool, 5, "in").await;
+        let ids = save_ids(&state, 5, vec![target("电信", "192.0.2.1", Some(443))]).await;
+        add_status(&state, 5, "n1", "1.2.12", &[]).await;
+        add_status(&state, 5, "n2", "1.2.12", &[]).await;
+        // n1: a minute with one retransmit of 1200 ms among six answers
+        // (five at 20 ms), then an old-style minute of 40 ms answers
+        let with_retrans = LatencyMinuteRow {
+            target_id: ids[0],
+            minute_ts: minute_now(2),
+            sent: 6,
+            lost: 0,
+            rtt_sum_ms: 5.0 * 20.0 + 1200.0,
+            rtt_min_ms: Some(20.0),
+            rtt_max_ms: Some(1200.0),
+            retrans: Some(1),
+            retrans_sum_ms: Some(1200.0),
+            normal_max_ms: Some(20.0),
+        };
+        state
+            .db
+            .record_latency_minutes("n1", &[with_retrans, row(ids[0], minute_now(1), 0, 40.0)])
+            .await
+            .unwrap();
+        state
+            .db
+            .record_latency_minutes("n2", &[row(ids[0], minute_now(1), 0, 40.0)])
+            .await
+            .unwrap();
+
+        let d = group_view(&state, 5, "1h", None).await.data.unwrap();
+        let cell = |node: &str| d.matrix.iter().find(|c| c.node_id == node).unwrap();
+        // (1300 + 240 - 1200) / (12 - 1); the rate counts the reporting minute only
+        let c = cell("n1");
+        assert!((c.avg.unwrap() - 340.0 / 11.0).abs() < 1e-9);
+        assert!((c.retrans_rate.unwrap() - 100.0 / 6.0).abs() < 1e-9);
+
+        let c = cell("n2");
+        assert_eq!((c.avg, c.retrans_rate), (Some(40.0), None));
+        let p = &d.series[0].points;
+        assert_eq!(p[0].avg, Some(20.0));
+        assert!((p[0].retrans_rate.unwrap() - 100.0 / 6.0).abs() < 1e-9);
+        assert_eq!(p[1].retrans_rate, None);
+        // and on the wire
+        let json = serde_json::to_value(&d.matrix[0]).unwrap();
+        assert!(json.get("retrans_rate").is_some());
+
+        // the node page: points, the latest minute and the range summary
+        let n = query(&state, "n1", "1h", "auto").await.data.unwrap();
+        assert!((n.series[0].points[0].retrans_rate.unwrap() - 100.0 / 6.0).abs() < 1e-9);
+        assert_eq!(
+            n.summary[0].latest_retrans_rate, None,
+            "newest minute is old-style"
+        );
+        assert!((n.summary[0].retrans_rate.unwrap() - 100.0 / 6.0).abs() < 1e-9);
+        assert!((n.summary[0].avg.unwrap() - 340.0 / 11.0).abs() < 1e-9);
+        assert_eq!(n.summary[0].loss, Some(0.0));
+        let n2 = query(&state, "n2", "1h", "auto").await.data.unwrap();
+        assert_eq!(n2.summary[0].retrans_rate, None);
+        // the maximum leaves the 1200 ms retransmit out; n1's old-style minute
+        // counts with its plain maximum (row(): avg + 5)
+        assert_eq!(n.series[0].points[0].max, Some(20.0));
+        assert_eq!(n.series[0].points[1].max, Some(45.0));
+        assert_eq!(n.summary[0].max, Some(45.0));
+        assert_eq!(n.summary[0].min, Some(20.0));
     }
 
     /// A group without targets still answers (the page shows its empty state):

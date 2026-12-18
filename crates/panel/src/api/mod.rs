@@ -299,6 +299,12 @@ pub fn routes() -> Router<AppState> {
             "/admin/groups/{id}/latency",
             axum::routing::get(admin::get_group_latency),
         )
+        // Clear a group's latency history (every target, every node); the
+        // targets and settings stay.
+        .route(
+            "/admin/groups/{id}/latency/history",
+            axum::routing::delete(admin::delete_group_latency_history),
+        )
         .route(
             "/admin/latency/groups",
             axum::routing::get(admin::get_latency_groups),
@@ -306,6 +312,12 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/admin/nodes/{node_id}/latency",
             axum::routing::get(admin::get_node_latency),
+        )
+        // Clear one node's latency history within its group; other nodes and
+        // group settings stay.
+        .route(
+            "/admin/nodes/{node_id}/latency/history",
+            axum::routing::delete(admin::delete_node_latency_history),
         )
         // Stats & monitoring
         .route("/stats", axum::routing::get(stats::get_stats))

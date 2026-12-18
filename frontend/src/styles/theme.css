@@ -6,59 +6,67 @@
 
 :root {
   /* Layout */
-  --rp-sidebar-bg: #18181b;
-  --rp-sidebar-width: 220px;
-  --rp-header-height: 56px;
+  --rp-sidebar-bg: #ecedf0;
+  --rp-sidebar-border: #dcdfe5;
+  --rp-sidebar-width: 224px;
+  --rp-header-height: 52px;
   --rp-content-padding: 24px;
+  /* No cap: wide screens use the full width, as before the refresh (tables such
+     as the node list would otherwise scroll sideways). */
+  --rp-content-max-width: none;
 
-  /* Colors — muted, not garish */
-  --rp-bg: #fafafa;
+  /* Colors — neutral Zinc monochrome + pure white surfaces */
+  --rp-bg: #f6f6f7;
   --rp-card-bg: #ffffff;
-  --rp-border: #ececef;
-  --rp-text: #18181b;
-  /* Darkened in v1.2.5. The old tertiary (#8f959e) sat at 3.02:1 against white
-     — below the 4.5:1 WCAG AA needs for body text — and it was carrying real
-     content on the node table: CPU, memory and disk percentages, transfer
-     rates. Secondary passed at 5.45:1 but read washed out beside it. */
-  --rp-text-secondary: #4b5563;
-  --rp-text-tertiary: #6b7280;
+  --rp-border: #e4e4e7;
+  --rp-border-strong: #d4d4d8;
+  --rp-text: #09090b;
+  --rp-text-secondary: #52525b;
+  --rp-text-tertiary: #71717a;
 
-  /* v1.2.5: the offline-node palette. Grey enough to read as "not live" beside
-     a row of #18181b text, dark enough (4.83:1 on the tint) to stay legible —
-     these are the last readings before the node went, not decoration. */
-  --rp-node-offline-text: #6b7280;
-  --rp-node-offline-bg: #f7f7f8;
-  --rp-node-offline-bar: #c7c9cf;
+  /* Offline-node palette (WCAG AA contrast preserved) */
+  --rp-node-offline-text: #71717a;
+  --rp-node-offline-bg: #fafafa;
+  --rp-node-offline-bar: #d4d4d8;
 
-  /* Accents — indigo */
-  --rp-primary: #6366f1;
-  --rp-primary-bg: #eef2ff;
+  /* Accents — soft desaturated lilac-lavender */
+  --rp-primary: #6c5dd8;
+  --rp-primary-hover: #5b4cc4;
+  --rp-primary-bg: #f6f5fd;
+  --rp-primary-border: #ded9fa;
   --rp-success: #059669;
+  --rp-success-bg: #ecfdf5;
   --rp-warning: #d97706;
-  --rp-danger: #ef4444;
+  --rp-warning-bg: #fffbeb;
+  --rp-danger: #e11d48;
+  --rp-danger-bg: #fff1f2;
 
-  /* Tags — desaturated for admin comfort */
-  --rp-tag-tcp: #6366f1;
-  --rp-tag-udp: #7c3aed;
+  /* Tags — desaturated neutral & semantic palette */
+  --rp-tag-tcp: #27272a;
+  --rp-tag-udp: #52525b;
   --rp-tag-in: #059669;
   --rp-tag-out: #0d9488;
   --rp-tag-admin: #d97706;
 
-  /* Radii & shadows — subtle */
-  --rp-radius: 10px;
+  /* Radii & layered shadows */
+  --rp-radius-lg: 14px;
+  --rp-radius: 12px;
   --rp-radius-sm: 8px;
-  --rp-shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
-  --rp-shadow: 0 2px 8px rgba(0,0,0,0.06);
+  --rp-shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.03), 0 1px 4px rgba(9, 9, 11, 0.02);
+  --rp-shadow: 0 4px 14px rgba(9, 9, 11, 0.05), 0 1px 3px rgba(9, 9, 11, 0.03);
+  --rp-shadow-lg: 0 12px 36px rgba(9, 9, 11, 0.08), 0 2px 8px rgba(9, 9, 11, 0.04);
 
   /* Table */
   --rp-table-header-bg: #fafafa;
-  --rp-table-row-hover: #f5f5ff;
+  --rp-table-row-hover: #f9f9fb;
 
-  /* Font */
-  --rp-font: "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-  --rp-font-mono: "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas,
-    "Courier New", monospace;
+  /* Font — Western UI precision stack first (crisp ClearType/SF Pro Latin &
+     digits), then CJK (PingFang SC / HarmonyOS Sans SC / Noto Sans SC). */
+  --rp-font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+    "Helvetica Neue", Arial, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --rp-font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "SF Mono",
+    ui-monospace, Menlo, Consolas, monospace;
 }
 
 /* ---- Global resets ---- */
@@ -69,27 +77,39 @@ html, body, #root {
   background: var(--rp-bg);
   font-family: var(--rp-font);
   font-size: 14px;
+  line-height: 1.55;
   color: var(--rp-text);
+  /* Never let Chromium/DirectWrite synthesize blurry faux-bold or faux-italic */
+  font-synthesis: none;
+  font-feature-settings: "kern" 1, "liga" 1;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 /* ---- antd overrides ---- */
 
-/* Table: comfortable rows, subtle header */
+/* Table: crisp Medium headers, no vertical pipe clutter, tabular body figures */
 .ant-table {
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
+.ant-table-wrapper .ant-table-thead > tr > th,
 .ant-table-thead > tr > th {
-  /* A header is a word or two: wrapping it ("名\a称", "流\a量") only makes the
-     row taller; the table scrolls sideways when it runs out of room. */
   white-space: nowrap;
   background: var(--rp-table-header-bg) !important;
-  font-weight: 500;
-  color: var(--rp-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500 !important;
+  letter-spacing: 0.02em;
+  color: #64748b !important;
   border-bottom: 1px solid var(--rp-border) !important;
+  padding-block: 10px !important;
+}
+.ant-table-wrapper .ant-table-thead > tr > th:not(:last-child):not(.ant-table-selection-column):not(.ant-table-row-expand-icon-cell):not([colspan])::before {
+  display: none !important;
 }
 .ant-table-tbody > tr > td {
+  color: #1e293b;
   border-bottom: 1px solid var(--rp-border) !important;
 }
 
@@ -143,32 +163,180 @@ html, body, #root {
   color: var(--rp-node-offline-text);
 }
 
-/* Cards: clean, minimal shadow */
+/* Cards: clean elevated surface */
 .ant-card {
   border-radius: var(--rp-radius);
   border: 1px solid var(--rp-border);
   box-shadow: var(--rp-shadow-sm);
 }
 .ant-card-head {
-  min-height: 44px;
+  min-height: 48px;
   border-bottom: 1px solid var(--rp-border);
+  font-weight: 500;
+}
+.ant-card-head-title {
+  font-weight: 500 !important;
+  letter-spacing: 0.01em;
 }
 
-/* Buttons: uniform sizing, no wrapping */
+/* Tooltips: opaque dark slate surface + crisp anti-aliased tabular copy so
+   underlying dark table headers never bleed through behind white tooltip text */
+.ant-tooltip .ant-tooltip-container,
+.ant-tooltip .ant-tooltip-inner {
+  padding: 8px 12px !important;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: 0.01em;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Progress percentage figures: crisp tabular numerals */
+.ant-progress .ant-progress-indicator,
+.ant-progress .ant-progress-text {
+  font-size: 12px !important;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Standalone tables (not already inside an ant-card or collapse): give them an
+   elevated card shell automatically so pages like Rules / Users / Plans /
+   RedeemCodes look crisp instead of floating on grey with unrounded corners. */
+.rp-main-inner > .ant-table-wrapper {
+  background: var(--rp-card-bg);
+  border: 1px solid var(--rp-border);
+  border-radius: var(--rp-radius);
+  box-shadow: var(--rp-shadow-sm);
+  overflow: hidden;
+}
+.rp-main-inner > .ant-table-wrapper .ant-pagination {
+  margin: 12px 16px !important;
+}
+
+/* Buttons: soft muted lavender primary, crisp hairline default */
 .ant-btn {
   border-radius: var(--rp-radius-sm);
   font-size: 13px;
+  font-weight: 500;
+}
+.ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #7061dc 0%, #6c5dd8 100%);
+  border-color: #7465e0;
+  box-shadow: 0 1px 2px rgba(108, 93, 216, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):not(.ant-btn-background-ghost):hover {
+  background: linear-gradient(180deg, #6c5dd8 0%, #5b4cc4 100%) !important;
+  border-color: #6555d0 !important;
 }
 
-/* Modal */
+/* Neutralized pill badges — zero blue/purple rainbow clutter */
+.ant-tag {
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  padding-inline: 8px;
+  border-width: 1px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.ant-tag-green,
+.ant-tag-success {
+  color: #047857 !important;
+  background: #ecfdf5 !important;
+  border-color: #a7f3d0 !important;
+}
+.ant-tag-blue,
+.ant-tag-processing {
+  color: #0369a1 !important;
+  background: #f0f9ff !important;
+  border-color: #bae6fd !important;
+}
+.ant-tag-geekblue {
+  color: #4f46e5 !important;
+  background: #eef2ff !important;
+  border-color: #c7d2fe !important;
+}
+.ant-tag-purple {
+  color: #6350c6 !important;
+  background: #f6f4fe !important;
+  border-color: #dfd9fa !important;
+}
+.ant-tag-gold,
+.ant-tag-orange,
+.ant-tag-warning {
+  color: #b45309 !important;
+  background: #fffbeb !important;
+  border-color: #fde68a !important;
+}
+.ant-tag-red,
+.ant-tag-error {
+  color: #be123c !important;
+  background: #fff1f2 !important;
+  border-color: #fecdd3 !important;
+}
+.ant-tag-cyan {
+  color: #0f766e !important;
+  background: #f0fdfa !important;
+  border-color: #99f6e4 !important;
+}
+
+/* Modal & Alerts */
 .ant-modal-content {
-  border-radius: var(--rp-radius);
+  border-radius: var(--rp-radius-lg);
+  box-shadow: var(--rp-shadow-lg);
+}
+.ant-alert {
+  border-radius: 10px;
 }
 
-/* Air between a dialog's title and its first field: with none, "编辑分组" sat
-   on top of the first label. */
 .ant-modal-header {
   margin-bottom: 16px;
+}
+
+/* Clean Neutral Cool-Grey Sidebar + crisp white floating active pill */
+.ant-layout-sider {
+  border-right: 1px solid var(--rp-sidebar-border);
+  background: var(--rp-sidebar-bg) !important;
+}
+.ant-layout-sider-trigger {
+  background: var(--rp-sidebar-bg) !important;
+  border-top: 1px solid var(--rp-sidebar-border);
+  border-right: 1px solid var(--rp-sidebar-border);
+  color: #3f3f46 !important;
+  transition: color 0.15s, background-color 0.15s;
+}
+.ant-layout-sider-trigger:hover {
+  color: #09090b !important;
+  background: rgba(24, 24, 27, 0.06) !important;
+}
+.ant-menu-light.ant-menu-root.ant-menu-inline {
+  background: transparent !important;
+  border-inline-end: 0 !important;
+}
+.ant-menu-light .ant-menu-item,
+.ant-menu-light .ant-menu-submenu-title {
+  font-weight: 500;
+}
+.ant-menu-light .ant-menu-item .ant-menu-item-icon,
+.ant-menu-light .ant-menu-submenu-title .ant-menu-item-icon {
+  color: #3f3f46;
+}
+.ant-menu-light .ant-menu-item-selected {
+  font-weight: 600;
+  background: #ffffff !important;
+  color: #09090b !important;
+  box-shadow: 0 1px 3px rgba(9, 9, 11, 0.09), 0 1px 2px rgba(9, 9, 11, 0.05), inset 0 0 0 1px #e2e4ea;
+}
+.ant-menu-light .ant-menu-item-selected .ant-menu-item-icon {
+  color: #5b4cc4 !important;
+}
+.ant-menu-light .ant-menu-submenu-selected > .ant-menu-submenu-title {
+  color: #09090b !important;
+  font-weight: 600;
 }
 
 /* Form labels */
@@ -195,13 +363,26 @@ html, body, #root {
 /* ---- Layout helpers ---- */
 .rp-page-title {
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--rp-text);
   margin: 0 0 16px 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+.rp-page-title > .anticon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #f3f0fc;
+  color: #5b4cc4;
+  border: 1px solid #e4dff8;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 /* Title left, actions right. When the row is too narrow the actions drop
@@ -245,12 +426,16 @@ html, body, #root {
 .rp-stat-card .ant-statistic-content {
   font-size: 28px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Mono fields in tables */
 .rp-mono {
   font-family: var(--rp-font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Transfer values are a single measurement. Breaking between a number and its
@@ -260,49 +445,124 @@ html, body, #root {
   white-space: nowrap;
 }
 
-/* v0.4.17: country-flag pill wrapper. Outer layer sizes & rounds the slot;
- *  the inner .fi (from flag-icons) is pinned to a fixed flag size so the
- *  library's own .fi rules never disturb the surrounding table layout. */
+/* v0.4.17: country-flag pill wrapper. Neutral crisp pill instead of purple. */
 .country-flag-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
-  height: 28px;
+  min-width: 38px;
+  height: 24px;
   padding: 0 6px;
-  border-radius: 8px;
-  background: #eee7ff;
-  font-size: 12px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--rp-text-secondary);
   vertical-align: middle;
 }
 .country-flag-pill .fi {
-  width: 20px;
-  height: 14px;
+  width: 18px;
+  height: 13px;
   border-radius: 2px;
   background-size: cover;
 }
 
-/* v1.2.3: give the forwarding tab one field width.
-
-   The four controls there used to disagree. 负载策略 and 最大连接数 are a
-   plain Select / InputNumber, so width:100% made them span the form (572px
-   in the 620px dialog). 限速 and 自动重启间隔 carry addons (上行/下行, Mbps,
-   分钟) and antd wraps those in a Space.Compact group — width:100% then
-   applies to the number box INSIDE the group, leaving the group sized to its
-   content (~252px). Two long rows and two short ones in the same column.
-
-   All four are now 252: the addon groups keep their natural size and the two
-   plain controls are capped to match (their cap is inline, on the component).
-   A rule name or a strategy dropdown does not need half the dialog anyway.
-
-   Scoped to the rule dialogs and to addon groups only, so nothing else moves:
-   the basic tab stays full-width, and the targets row keeps its explicit
-   widths (address 320, port 110) — which is what keeps that row on one line. */
-.rp-rule-form .ant-form-item-control-input-content .ant-space-compact,
-.rp-rule-form .ant-form-item-control-input-content .ant-input-number-group-wrapper {
+/* v1.3.3: compact forwarding-tab layout in the create/edit rule modal.
+   Targets sit on a single aligned grid row; rate limits and advanced controls
+   pair into two columns so the dialog fits without vertical scrolling while
+   keeping every control flush with its column. */
+.rp-rule-form .ant-form-item {
+  margin-bottom: 14px;
+}
+.rp-rule-form .rp-form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.rp-rule-form .rp-form-grid-2 .ant-form-item-control-input-content .ant-space-compact,
+.rp-rule-form .rp-form-grid-2 .ant-form-item-control-input-content .ant-input-number-group-wrapper {
   width: 100%;
-  max-width: 252px;
+  max-width: none;
+}
+.rp-targets-block {
+  margin-bottom: 14px;
+}
+.rp-targets-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.rp-targets-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 78px 118px;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--rp-text-secondary);
+}
+.rp-targets-cols .is-required::before {
+  content: '* ';
+  color: var(--rp-danger);
+}
+.rp-target-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 78px 118px;
+  gap: 6px;
+  align-items: start;
+}
+.rp-target-row .ant-form-item {
+  margin-bottom: 8px;
+}
+.rp-target-row .ant-input,
+.rp-target-row .ant-input-number-input {
+  font-size: 13px;
+  padding-inline: 8px;
+}
+.rp-target-row-actions {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.rp-label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rp-label-tip-icon {
+  color: var(--rp-text-tertiary);
+  font-size: 13px;
+}
+.rp-label-inline-hint {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--rp-text-tertiary);
+}
+.rp-rule-form-divider {
+  border-top: 1px solid var(--rp-border);
+  margin: 4px 0 14px;
+}
+@media (max-width: 575px) {
+  .rp-rule-form .rp-form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .rp-targets-cols {
+    display: none;
+  }
+  .rp-target-row {
+    grid-template-columns: minmax(0, 1fr) 92px;
+  }
+  .rp-target-row-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    margin-top: -4px;
+    margin-bottom: 6px;
+  }
 }
 
 /* ---- Phones (below 768px, where MainLayout swaps the sider for a drawer) ---- */
@@ -365,6 +625,25 @@ html, body, #root {
   color: var(--rp-text-tertiary);
 }
 
+/* v1.3.3: a sortable column header is a control, and antd does not draw a focus
+   ring for it. Tabbing the rules table landed on "流量" with nothing visible.
+   A 2px ring in the primary colour, offset so it does not clip on the cell. */
+.ant-table-thead th.ant-table-column-has-sorters:focus-visible,
+.ant-table-thead th[tabindex]:focus-visible {
+  outline: 2px solid var(--ant-color-primary, #7c6ee6);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+/* v1.3.3: the filter dropdowns' placeholder was antd's default
+   rgba(0,0,0,0.25) — about 2.4:1 on white, under WCAG AA. This is the theme's
+   secondary text colour (7.1:1), used only for the placeholder so a chosen
+   value still reads as a value. */
+.rp-page-header .ant-select-selection-placeholder {
+  color: var(--rp-text-secondary);
+  opacity: 1;
+}
+
 /* The box a label turns into while it is edited. antd slides it 12px left so the
    text inside lines up with the text it replaces; in a table cell that put the
    box's left edge past the cell's, where the table clips it. It starts at the
@@ -372,4 +651,1206 @@ html, body, #root {
 .rp-node-label.ant-typography-edit-content,
 .rp-node-label .ant-typography-edit-content {
   inset-inline-start: 0 !important;
+}
+
+/* ---- v1.2.24: the latency pages (group comparison, node page) ----
+   One calm look for both: figures in tabular numerals so columns line up, a
+   small coloured dot for a level instead of a saturated number, muted second
+   lines, a thin accent line + faint tint for "selected". Colours come from the
+   antd tokens (with the light-theme values as fallbacks), so nothing here is
+   tied to a light surface. */
+.rp-lat {
+  font-variant-numeric: tabular-nums;
+}
+.rp-lat .ant-card {
+  border-radius: var(--rp-radius);
+}
+
+/* Header controls: the range switch and the granularity picker are the same
+   height and wrap together under the title on a narrow screen. */
+.rp-lat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.rp-lat-controls .ant-segmented,
+.rp-lat-controls .ant-select-selector {
+  min-height: 32px;
+}
+/* The page background is the same grey as the switch's own, so give the track
+   a hair more ink to read as a control. */
+.rp-lat-controls .ant-segmented {
+  background: rgba(24, 24, 27, 0.06);
+}
+.rp-lat-gran {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A level dot before a number. */
+.rp-lat-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-inline-end: 6px;
+  vertical-align: 0.08em;
+  flex: none;
+}
+.rp-lat-num {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.rp-lat-nowrap {
+  white-space: nowrap;
+}
+.rp-lat-sub {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ant-color-text-tertiary, #6b7280);
+}
+/* A loss that is actually bad turns amber / red; fine loss stays muted. */
+.rp-lat-sub .is-warn { color: #d97706; }
+.rp-lat-sub .is-bad { color: #dc2626; }
+
+/* Matrix. Header: name over a muted "TCP · carrier" line. The selected column
+   gets a faint tint and a 2px accent line on top of its header. */
+.rp-lat-matrix .ant-table-thead > tr > th.rp-lat-col-head {
+  cursor: pointer;
+  vertical-align: top;
+  background: #fafafa !important;
+  box-shadow: inset 0 2px 0 transparent;
+  transition: background-color 0.15s, box-shadow 0.15s;
+}
+.rp-lat-matrix .ant-table-thead > tr > th.rp-lat-col-head:hover {
+  background: #f4f4f5 !important;
+}
+.rp-lat-matrix .ant-table-thead > tr > th.rp-lat-col-head.is-active {
+  background: var(--rp-primary-bg, #f6f5fd) !important;
+  box-shadow: inset 0 2px 0 var(--rp-primary, #6c5dd8),
+    inset 1px 0 0 #e2defb,
+    inset -1px 0 0 #e2defb;
+}
+.rp-lat-matrix .ant-table-tbody > tr > td.rp-lat-col-cell {
+  vertical-align: middle;
+  padding-block: 10px !important;
+  transition: background-color 0.15s, box-shadow 0.15s;
+}
+/* Whitespace-first matrix: healthy cells stay crisp white; only anomalies get a subtle tint */
+.rp-lat-matrix .ant-table-tbody > tr > td.rp-lat-col-cell.is-heat-good {
+  background: transparent;
+}
+.rp-lat-matrix .ant-table-tbody > tr > td.rp-lat-col-cell.is-heat-warn {
+  background: rgba(245, 158, 11, 0.045);
+}
+.rp-lat-matrix .ant-table-tbody > tr > td.rp-lat-col-cell.is-heat-bad {
+  background: rgba(239, 68, 68, 0.055);
+}
+.rp-lat-matrix .ant-table-tbody > tr > td.rp-lat-col-cell.is-active {
+  background: rgba(108, 93, 216, 0.025);
+  box-shadow: inset 1px 0 0 #e9e6fc,
+    inset -1px 0 0 #e9e6fc;
+}
+.rp-lat-matrix .ant-table-tbody > tr:hover > td.rp-lat-col-cell.is-heat-good {
+  background: #fafafa !important;
+}
+.rp-lat-matrix .ant-table-tbody > tr:hover > td.rp-lat-col-cell.is-heat-warn {
+  background: rgba(245, 158, 11, 0.085) !important;
+}
+.rp-lat-matrix .ant-table-tbody > tr:hover > td.rp-lat-col-cell.is-heat-bad {
+  background: rgba(239, 68, 68, 0.095) !important;
+}
+.rp-lat-node-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #09090b;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s;
+}
+.rp-lat-node-link svg {
+  color: #a1a1aa;
+  transition: transform 0.15s, color 0.15s;
+}
+.rp-lat-node-link:hover {
+  color: #18181b;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rp-lat-node-link:hover svg {
+  color: #18181b;
+  transform: translate(1px, -1px);
+}
+.rp-lat-colname {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--rp-text, #0f172a);
+}
+.rp-lat-head-sub {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--rp-text-tertiary, #64748b);
+}
+.rp-carrier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  border: 1px solid transparent;
+}
+.rp-carrier-pill.is-telecom {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.rp-carrier-pill.is-unicom {
+  background: #fff7ed;
+  color: #c2410c;
+  border-color: #fed7aa;
+}
+.rp-carrier-pill.is-mobile {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.rp-carrier-pill.is-other {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+.rp-lat-best {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 6px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+  vertical-align: 0.1em;
+}
+.rp-lat-metric-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  margin-top: 4px;
+}
+.rp-lat-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 15px;
+  background: rgba(15, 23, 42, 0.045);
+  color: #64748b;
+  white-space: nowrap;
+}
+.rp-lat-chip.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  font-weight: 500;
+}
+.rp-lat-chip.is-bad {
+  background: rgba(239, 68, 68, 0.14);
+  color: #be123c;
+  font-weight: 500;
+}
+.rp-lat-node-ip {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--rp-text-tertiary, #64748b);
+}
+
+/* Node page target cards: the same selected look as a matrix column. */
+.rp-lat-target {
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.rp-lat-target[data-card-level='good'] {
+  background: #ffffff;
+}
+.rp-lat-target[data-card-level='warn'] {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.05) 0%, #ffffff 65%);
+}
+.rp-lat-target[data-card-level='bad'] {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.06) 0%, #ffffff 65%);
+}
+.rp-lat-target:hover {
+  border-color: #a1a1aa;
+  box-shadow: var(--rp-shadow-sm);
+}
+.rp-lat-target.is-selected {
+  background: var(--rp-primary-bg, #f6f5fd) !important;
+  border-color: var(--rp-primary-border, #ded9fa) !important;
+  box-shadow: inset 0 2px 0 var(--rp-primary, #6c5dd8);
+}
+.rp-lat-target-value {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.rp-lat-mini-strip {
+  display: flex;
+  gap: 2px;
+  margin-top: 8px;
+}
+.rp-lat-mini-slice {
+  flex: 1;
+  height: 6px;
+  border-radius: 2px;
+}
+
+/* Interactive KPI legend pills above group trend chart */
+.rp-lat-kpi-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rp-border);
+}
+.rp-lat-kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #fafafa;
+  border: 1px solid var(--rp-border);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.15s, border-color 0.15s, background-color 0.15s;
+}
+.rp-lat-kpi-pill:hover {
+  border-color: #c7bff4;
+  background: #f6f5fd;
+  opacity: 1;
+}
+.rp-lat-kpi-pill.is-focused {
+  background: #f6f5fd;
+  border-color: #6c5dd8;
+  box-shadow: 0 1px 3px rgba(108, 93, 216, 0.16);
+}
+.rp-lat-kpi-pill.is-muted {
+  opacity: 0.48;
+  background: transparent;
+}
+.rp-lat-kpi-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* "No data" / "all lost" in place of a number: a quiet line, not a headline. */
+.rp-lat-target-value.is-text {
+  font-size: 15px;
+  line-height: 29px;
+  color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.55));
+}
+
+/* Trend card: a compact header whose tools wrap under the title. */
+.rp-lat-card .ant-card-head {
+  min-height: 44px;
+}
+.rp-lat-card-tools {
+  justify-content: flex-end;
+}
+.rp-lat-smooth {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #4b5563);
+  cursor: pointer;
+}
+.rp-lat-matrix-tools .rp-lat-smooth {
+  font-size: 13px;
+  font-weight: 500;
+  color: #52525b;
+}
+/* One look for every switch on the latency pages: the range switch in the page
+   header and the sort / carrier switches above the matrix. */
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented {
+  padding: 3px;
+  background: #f1f2f5;
+  border-radius: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+/* The header switch sits on the grey page, not a white card: keep its track a
+   hair darker so it still reads as a control. */
+.rp-lat-controls .ant-segmented {
+  background: rgba(24, 24, 27, 0.06);
+}
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-item {
+  border-radius: 6px;
+  color: #52525b;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-item-label {
+  min-height: 24px;
+  line-height: 24px;
+  padding: 0 10px;
+}
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-item:hover:not(.ant-segmented-item-selected) {
+  color: #09090b;
+}
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-item-selected,
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-thumb {
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.08);
+}
+:is(.rp-lat-matrix-tools, .rp-lat-controls) .ant-segmented .ant-segmented-item-selected {
+  color: #09090b;
+  font-weight: 600;
+}
+/* The chart, its loading veil, its empty state and a failed load share one box
+   of fixed height, so the card does not jump on a refresh or a range change. */
+.rp-lat-chart-box {
+  position: relative;
+  width: 100%;
+}
+.rp-lat-chart-msg {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rp-lat-chart-veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--ant-color-bg-container, #fff) 55%, transparent);
+  z-index: 2;
+}
+
+/* Node page stats table: labels muted, figures tabular. */
+.rp-lat-stats-wrap {
+  overflow-x: auto;
+  margin-bottom: 8px;
+}
+.rp-lat-stats {
+  width: 100%;
+  /* Nine columns: below this it scrolls instead of squeezing the headers. */
+  min-width: 780px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.rp-lat-stats th,
+.rp-lat-stats td {
+  padding: 5px 0 5px 12px;
+  text-align: right;
+  font-weight: 400;
+}
+.rp-lat-stats thead th {
+  /* Long headers ("最高（不含慢握手）") wrap rather than run into the next one. */
+  white-space: normal;
+  vertical-align: bottom;
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary, #6b7280);
+  border-bottom: 1px solid var(--ant-color-border-secondary, #ececef);
+}
+.rp-lat-stats th:first-child,
+.rp-lat-stats td:first-child {
+  text-align: left;
+  padding-left: 0;
+  width: 22%;
+}
+.rp-lat-stats tbody th {
+  font-weight: 500;
+  color: var(--ant-color-text, #18181b);
+}
+.rp-lat-stats-note {
+  text-align: left;
+  color: var(--ant-color-text-tertiary, #6b7280);
+}
+
+/* Recent status: variable-height rhythmic heartbeat pillars + SLA badge */
+.rp-lat-strip-card {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--rp-border);
+}
+.rp-lat-strip {
+  display: flex;
+  gap: 3px;
+  height: 26px;
+  margin-top: 8px;
+  align-items: flex-end;
+}
+.rp-lat-slice {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border-radius: 3px 3px 2px 2px;
+  transform-origin: bottom center;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+.rp-lat-slice:hover {
+  transform: scaleY(1.12);
+  filter: brightness(0.94);
+}
+.rp-lat-sla-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 999px;
+  font-family: var(--rp-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.rp-lat-sla-pill.is-good {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #bbf7d0;
+}
+.rp-lat-sla-pill.is-warn {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.rp-lat-sla-pill.is-bad {
+  background: #fff1f2;
+  color: #be123c;
+  border-color: #fecdd3;
+}
+
+/* Group Latency 4-card top health snapshot bar */
+.rp-lat-snapshot-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+@media (max-width: 1100px) {
+  .rp-lat-snapshot-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .rp-lat-snapshot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.rp-lat-snap-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--rp-border);
+  box-shadow: var(--rp-shadow-sm);
+  text-align: left;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.rp-lat-snap-card.is-clickable {
+  cursor: pointer;
+}
+.rp-lat-snap-card.is-clickable:hover {
+  border-color: #c7bff4;
+  box-shadow: var(--rp-shadow);
+}
+.rp-lat-snap-label {
+  font-size: 12px;
+  color: var(--rp-text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.rp-lat-snap-main {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--rp-text);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 1.35;
+}
+.rp-lat-carrier-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rp-lat-carrier-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid var(--rp-border);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.rp-lat-carrier-stat:hover,
+.rp-lat-carrier-stat.is-active {
+  background: #f6f5fd;
+  border-color: #c7bff4;
+}
+
+/* Matrix cell inline proportional micro-bar & overall health ratio bar */
+.rp-lat-microbar {
+  height: 3px;
+  width: 100%;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+}
+.rp-lat-microbar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+.rp-lat-overall-bar {
+  display: flex;
+  height: 4px;
+  width: 100%;
+  margin-top: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #f1f5f9;
+  gap: 1px;
+}
+.rp-lat-mini-strip {
+  display: flex;
+  align-items: flex-end;
+  height: 12px;
+  gap: 2px;
+  margin-top: 8px;
+}
+.rp-lat-mini-slice {
+  flex: 1;
+  border-radius: 2px;
+}
+.rp-lat-slice[data-level='none'] {
+  background: #eef2f6 !important;
+  box-shadow: inset 0 0 0 1px #dce2ec;
+}
+.rp-lat-strip-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.rp-lat-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--rp-text-tertiary);
+}
+.rp-lat-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rp-lat-legend-swatch {
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+}
+.rp-lat-big {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.rp-lat-big-unit {
+  font-size: 12px;
+  font-weight: 400;
+  margin-inline-start: 2px;
+  color: var(--ant-color-text-tertiary, #6b7280);
+}
+
+/* Network Monitor top group switcher: framed theme rail + deep lavender active pill */
+.rp-monitor-switcher {
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rp-monitor-segmented.ant-segmented {
+  background: #ffffff;
+  border: 1px solid #d9d6f4;
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 1px 2px rgba(91, 76, 196, 0.06);
+}
+.rp-monitor-segmented.ant-segmented .ant-segmented-item {
+  border-radius: 7px;
+  color: #52525b;
+  font-weight: 500;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.rp-monitor-segmented.ant-segmented .ant-segmented-item:hover:not(.ant-segmented-item-selected) {
+  color: #4c3db8;
+  background: #f6f5fd;
+}
+.rp-monitor-segmented.ant-segmented .ant-segmented-item-selected,
+.rp-monitor-segmented.ant-segmented .ant-segmented-thumb {
+  background: #6554d4;
+  border-radius: 7px;
+  box-shadow: 0 1px 3px rgba(101, 84, 212, 0.28);
+}
+.rp-monitor-segmented.ant-segmented .ant-segmented-item-selected {
+  color: #ffffff;
+  font-weight: 600;
+}
+.rp-monitor-segmented.ant-segmented .ant-segmented-item-selected:hover {
+  color: #ffffff;
+}
+.rp-monitor-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #d9d6f4;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(91, 76, 196, 0.06);
+}
+
+@media (max-width: 767px) {
+  .rp-lat-card .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .rp-lat-card-tools {
+    justify-content: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+  .rp-plan-card.ant-card,
+  .rp-kpi-card.ant-card,
+  .rp-user-pill,
+  .rp-lat-target,
+  .rp-lat-matrix .ant-table-thead > tr > th.rp-lat-col-head {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* ---- Modern UI Surface Components (Linear / Stripe refresh) ---- */
+
+.rp-main-inner {
+  max-width: var(--rp-content-max-width);
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* Auth pages: subtle architectural dot grid + neutral carbon light */
+.rp-auth-shell {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  padding: 56px 16px;
+  box-sizing: border-box;
+  background-color: var(--rp-bg);
+  background-image:
+    radial-gradient(ellipse 70% 50% at 50% -10%, rgba(108, 93, 216, 0.10), transparent 70%),
+    radial-gradient(#d4d4d8 0.85px, transparent 0.85px);
+  background-size: 100% 100%, 24px 24px;
+}
+.rp-auth-card.ant-card {
+  width: 100%;
+  max-width: 408px;
+  border-radius: 16px;
+  border: 1px solid var(--rp-border);
+  box-shadow: var(--rp-shadow-lg);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+}
+.rp-auth-card > .ant-card-body {
+  padding: 34px 32px 28px;
+}
+
+/* Header user profile pill */
+.rp-user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--rp-border);
+  background: #fafafa;
+  color: var(--rp-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.rp-user-pill:hover {
+  background: #f6f5fd;
+  border-color: var(--rp-primary-border);
+}
+.rp-user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #6c5dd8;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Bento & KPI stat cards */
+.rp-kpi-card.ant-card {
+  height: 100%;
+  border-radius: var(--rp-radius);
+  border: 1px solid var(--rp-border);
+  box-shadow: var(--rp-shadow-sm);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.rp-kpi-card.ant-card:hover {
+  border-color: #d0d6e2;
+  box-shadow: var(--rp-shadow);
+}
+.rp-icon-tile {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+/* Status indicator dot — crisp solid edge (no blurry halo smudge) */
+.rp-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-inline-end: 6px;
+  vertical-align: 0.06em;
+  flex-shrink: 0;
+}
+.rp-status-dot.is-online {
+  background: #10b981;
+  box-shadow: 0 0 0 2px #d1fae5;
+}
+.rp-status-dot.is-partial {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px #fef3c7;
+}
+.rp-status-dot.is-offline {
+  background: #94a3b8;
+  box-shadow: 0 0 0 2px #f1f5f9;
+}
+
+/* Node group Collapse: clean single-card shell without nested grey box clutter */
+.rp-node-collapse.ant-collapse {
+  background: var(--rp-card-bg);
+  border: 1px solid var(--rp-border);
+  border-radius: var(--rp-radius);
+  box-shadow: var(--rp-shadow-sm);
+  overflow: hidden;
+}
+
+/* NodeStatus top telemetry pills & group throughput badges */
+.rp-telemetry-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rp-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--rp-border);
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
+  font-weight: 500;
+  color: var(--rp-text);
+}
+.rp-telemetry-pill.is-online {
+  background: #ecfdf5;
+  border-color: #bbf7d0;
+  color: #065f46;
+}
+.rp-telemetry-pill.is-partial {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+.rp-telemetry-pill.is-offline {
+  background: #f4f4f5;
+  border-color: #e4e4e7;
+  color: #52525b;
+}
+.rp-telemetry-pill.is-total {
+  background: #ffffff;
+  border-color: var(--rp-border);
+  color: var(--rp-text);
+}
+.rp-telemetry-label {
+  color: var(--rp-text-secondary);
+  font-weight: 500;
+}
+.rp-rate-up,
+.rp-rate-down {
+  color: #18181b;
+  font-family: var(--rp-font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.rp-rate-up .anticon {
+  color: #10b981;
+  font-size: 11.5px;
+}
+.rp-rate-down .anticon {
+  color: #6c5dd8;
+  font-size: 11.5px;
+}
+.rp-group-rate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: #f8f9fb;
+  border: 1px solid #e5e7eb;
+}
+.rp-monitor-btn.ant-btn {
+  color: #5b4cc4;
+  background: #f6f5fd;
+  border-color: #dcd7f8;
+  font-weight: 500;
+}
+.rp-monitor-btn.ant-btn:hover {
+  color: #4636b3 !important;
+  background: #edeafb !important;
+  border-color: #c7bff4 !important;
+}
+
+/* Unified pastel micro-badges for ports, amounts, and counts across tables */
+.rp-port-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #f6f5fd;
+  border: 1px solid #e4dff8;
+  color: #5b4cc4;
+  font-family: var(--rp-font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+/* Rules table: the listen address and the target stay on one line, up to a
+   cap; a longer value ends in an ellipsis (the full value is the title). The
+   name keeps a minimum width so it wraps by words, never a letter per line. */
+.rp-cell-oneline {
+  display: block;
+  max-width: 260px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Wide enough for a full IPv6 address (39 characters). */
+.rp-cell-oneline.is-host {
+  max-width: 300px;
+}
+/* The listen address with its copy button on the same line. The button is
+   faint until the row is hovered or the button is focused, and always takes
+   its space, so nothing shifts when it lights up. */
+.rp-host-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.rp-host-cell > .rp-cell-oneline {
+  min-width: 0;
+}
+.rp-host-cell .rp-copy-btn.ant-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  color: var(--rp-text-tertiary, #9ca3af);
+  opacity: 0.45;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.ant-table-row:hover .rp-host-cell .rp-copy-btn.ant-btn,
+.rp-host-cell .rp-copy-btn.ant-btn:focus-visible {
+  opacity: 1;
+  color: #5b4cc4;
+}
+.rp-cell-name {
+  display: inline-block;
+  min-width: 140px;
+}
+.rp-cell-oneline-row {
+  display: flex;
+  flex-wrap: nowrap;
+}
+.rp-cell-oneline-row > .ant-space-item:first-child {
+  min-width: 0;
+  overflow: hidden;
+}
+.rp-cell-oneline-row > .ant-space-item:not(:first-child) {
+  flex-shrink: 0;
+}
+
+/* v1.3.3: the dashboard's fleet summary line, above the KPI cards. */
+.rp-fleet-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--rp-text-secondary);
+}
+.rp-fleet-summary-online {
+  color: var(--rp-text);
+  font-weight: 500;
+}
+.rp-fleet-summary-sep {
+  color: var(--rp-text-tertiary);
+}
+/* The offline count is the one tappable part: it is a link into the filtered
+   node board, styled as one but with a plain button's semantics. */
+.rp-fleet-summary-offline {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: #be123c;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rp-fleet-summary-offline:focus-visible {
+  outline: 2px solid var(--ant-color-primary, #7c6ee6);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.rp-fleet-summary-time {
+  color: var(--rp-text-tertiary);
+}
+/* A failed refresh keeps the previous figures and says so; the time shown is
+   the time of the data, not the time of the failed attempt. */
+.rp-fleet-summary[data-stale='1'] .rp-fleet-summary-time {
+  color: #b45309;
+}
+
+/* v1.3.3: the node board's "offline only" banner and its clear chip. */
+.rp-filter-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid #fecdd3;
+  border-radius: 10px;
+  background: #fff1f2;
+  font-size: 13px;
+  color: #9f1239;
+}
+.rp-filter-banner-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.rp-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid #fda4af;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #9f1239;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.rp-filter-chip:hover {
+  background: #ffe4e6;
+}
+.rp-filter-chip:focus-visible {
+  outline: 2px solid var(--ant-color-primary, #7c6ee6);
+  outline-offset: 2px;
+}
+.rp-amount {
+  font-family: var(--rp-font-mono);
+  font-weight: 600;
+  color: #b45309;
+  font-variant-numeric: tabular-nums;
+}
+.rp-amount.is-zero {
+  font-weight: 400;
+  color: var(--rp-text-tertiary);
+}
+.rp-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  height: 21px;
+  border-radius: 6px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+  font-family: var(--rp-font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+.rp-count-pill.is-zero {
+  background: #f4f4f5;
+  border-color: #e4e4e7;
+  color: var(--rp-text-tertiary);
+  font-weight: 400;
+}
+.rp-node-collapse > .ant-collapse-item {
+  border-bottom: 0 !important;
+}
+.rp-node-collapse > .ant-collapse-item > .ant-collapse-header {
+  background: #ffffff;
+  padding: 12px 16px !important;
+  align-items: center !important;
+}
+.rp-node-collapse > .ant-collapse-item-active > .ant-collapse-header {
+  border-bottom: 1px solid var(--rp-border);
+}
+.rp-node-collapse .ant-collapse-content {
+  border-top: 0 !important;
+}
+.rp-node-collapse .ant-collapse-content > .ant-collapse-content-box {
+  padding: 0 !important;
+}
+.rp-node-collapse .ant-table-wrapper .ant-table {
+  border-radius: 0;
+}
+
+/* Pricing cards in Shop */
+.rp-plan-card.ant-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--rp-radius-lg);
+  border: 1px solid var(--rp-border);
+  box-shadow: var(--rp-shadow-sm);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.rp-plan-card.ant-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--rp-shadow);
+  border-color: #cbd5e1;
+}
+.rp-plan-card.is-featured.ant-card {
+  border-color: var(--rp-primary-border);
+  box-shadow: 0 4px 20px rgba(79, 70, 229, 0.08), inset 0 2px 0 var(--rp-primary);
+}
+.rp-plan-card > .ant-card-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 22px 20px;
+}
+.rp-plan-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rp-text-secondary);
+  line-height: 1.65;
+}
+.rp-plan-feature + .rp-plan-feature {
+  margin-top: 6px;
+}
+
+/* Contextual batch-selection bar for Rules */
+.rp-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--rp-primary-bg);
+  border: 1px solid var(--rp-primary-border);
 }

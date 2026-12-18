@@ -254,28 +254,6 @@ export interface AnnouncementList {
   total: number;
 }
 
-/** v1.2.4: one site announcement. Replaces the single announcement string that
- *  used to live in the site config. */
-export interface Announcement {
-  id: number;
-  title: string;
-  content: string;
-  /** "info" | "success" | "warning" | "error". */
-  kind: string;
-  pinned: boolean;
-  published_at: string;
-  /** null = never auto-hides. */
-  expires_at: string | null;
-  author_id: number | null;
-  /** Snapshot — survives deletion of the admin who posted it. */
-  author_name: string;
-}
-
-export interface AnnouncementList {
-  items: Announcement[];
-  total: number;
-}
-
 /** v1.2.4: public site branding. No announcement/contact — those are behind
  *  the authenticated /user/site-notice endpoint. */
 export interface PublicSite {
@@ -495,6 +473,10 @@ export interface NodeStatus {
   mem_total?: number | null;
   mem_used?: number | null;
   connections: number;
+  /** Admin only (node-v1.3.3+): system-wide TCP connections (Linux /proc/net/snmp CurrEstab). */
+  tcp_connections?: number | null;
+  /** Admin only (node-v1.3.3+): system-wide UDP sockets (Linux /proc/net/sockstat{,6} inuse). */
+  udp_connections?: number | null;
   /** v0.3.2: SYSTEM uptime (since OS boot). Was process uptime before v0.3.2. */
   uptime: number;
   /** v0.3.2: relay-node process uptime (since this binary started). Optional —
@@ -751,6 +733,8 @@ export interface NodeDisplayRow {
   install_method?: string | null;
   config_protocol_version?: number | null;
   connections?: number | null;
+  tcp_connections?: number | null;
+  udp_connections?: number | null;
   cpu?: number | null;
   /** v1.2.13 (admin /nodes, node-v1.2.7+): CPU model and logical CPU count. */
   cpu_model?: string | null;
@@ -810,10 +794,20 @@ export interface LatencyConfig {
  *  bucket was lost; `loss` is a percentage (0–100). `ts` is unix seconds. */
 export interface LatencyPoint {
   ts: number;
+  /** Mean round trip of the answered probes, leaving out slow handshakes
+   *  (TCP connects of a second or more) where the node reported them. */
   avg: number | null;
+  /** The same mean with every answered probe in it, slow handshakes included. */
+  raw_avg?: number | null;
   min: number | null;
   max: number | null;
+  /** The slowest answered probe, slow handshakes included (`max` leaves them out). */
+  raw_max?: number | null;
   loss: number;
+  /** Percent of the answered TCP probes that were slow handshakes, 0-100; null /
+   *  absent when the data does not carry the figure (an older node, ICMP). The
+   *  field keeps the name it had as "retransmit rate". */
+  retrans_rate?: number | null;
 }
 
 export interface LatencySeries {
@@ -826,14 +820,31 @@ export interface LatencySeries {
 
 export interface LatencySummary {
   target_id: number;
-  /** The newest minute's mean (null: none in the last ten minutes, or it lost
-   *  everything) and when it started. */
+  /** The newest minute's mean (null: it lost everything, or the node never
+   *  reported the target in the last 48 hours) and when it started. That minute
+   *  may be old: a node that stopped reporting keeps its last one here, and the
+   *  page greys it by its age (`latest_ts`, LATENCY_STALE_SECS). */
   latest: number | null;
   latest_ts: number | null;
   latest_loss: number | null;
+  /** The newest minute's share of slow handshakes. */
+  latest_retrans_rate?: number | null;
+  /** The newest minute's mean with slow handshakes included. */
+  latest_raw_avg?: number | null;
   /** Over the whole range. */
   avg: number | null;
+  /** The range's mean with slow handshakes included. */
+  raw_avg?: number | null;
   loss: number | null;
+  /** Percent of answered TCP probes that were slow handshakes over the range. */
+  retrans_rate?: number | null;
+  /** The fastest answered probe of the range, and the slowest one that was not
+   *  a slow handshake (every answer slow: the plain slowest); null when none
+   *  was answered. */
+  min?: number | null;
+  max?: number | null;
+  /** The slowest answered probe of the range, slow handshakes included. */
+  raw_max?: number | null;
 }
 
 /** GET /admin/nodes/{node_id}/latency. The targets are those of the node's own
@@ -886,14 +897,23 @@ export interface GroupLatencyCell {
   target_id: number;
   /** Mean over the answered probes of the range; null when all were lost. */
   avg: number | null;
+  /** The same mean with slow handshakes included. */
+  raw_avg?: number | null;
   /** Percent lost over the range, 0-100. */
   loss: number;
+  /** Percent of answered TCP probes that were slow handshakes; null when the
+   *  data of the range does not carry the figure. */
+  retrans_rate?: number | null;
   sent: number;
 }
 
 /** One node's line for the selected target. */
 export interface GroupLatencySeries {
   node_id: string;
+  /** The newest minute (unix seconds) the node reported for the chosen target:
+   *  the real sample time of its current reading, whatever the chart's bucket.
+   *  null / absent: none within the 48 hours of minute rows. */
+  latest_ts?: number | null;
   points: LatencyPoint[];
 }
 

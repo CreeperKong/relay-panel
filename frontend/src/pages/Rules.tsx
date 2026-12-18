@@ -1,6 +1,6 @@
 import { Table, Button, Modal, Form, Input, InputNumber, Select, Space, message, Popconfirm, Tag, Alert, Typography, Dropdown, Switch, Tabs, Spin, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { PlusOutlined, ReloadOutlined, EditOutlined, ApiOutlined, CopyOutlined, DownloadOutlined, UploadOutlined, PauseCircleOutlined, PlayCircleOutlined, DeleteOutlined, ArrowUpOutlined, ArrowDownOutlined, MedicineBoxOutlined, QuestionCircleOutlined, ThunderboltOutlined, SearchOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined, EditOutlined, ApiOutlined, CopyOutlined, DownloadOutlined, UploadOutlined, PauseCircleOutlined, PlayCircleOutlined, DeleteOutlined, ArrowUpOutlined, ArrowDownOutlined, MedicineBoxOutlined, QuestionCircleOutlined, ThunderboltOutlined, SearchOutlined, CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/client';
@@ -12,20 +12,26 @@ import { formatBytes } from '../utils/format';
 import { useAuth } from '../auth/useAuth';
 import HostSummary from '../components/HostSummary';
 import { splitHosts } from '../utils/connectHosts';
+import { copyText } from '../utils/clipboard';
 import { moveRules } from '../utils/moveRules';
 import type { MoveResult } from '../utils/moveRules';
-import { asValidatedEntry, buildExportJSON, countUnexportable, exportFileLabel, mergeBulkTargets, parseDest, ruleTargets, validateImportEntry } from '../utils/rulesIO';
+import { asValidatedEntry, buildExportJSON, countUnexportable, exportFileLabel, mergeBulkTargets, parseBatchCreateRules, parseDest, ruleTargets, validateImportEntry } from '../utils/rulesIO';
 import type { TargetRow } from '../utils/rulesIO';
 
 const { Text } = Typography;
 const { TextArea } = Input;
+
+function formatTargetHostPort(host: string, port: number): string {
+  const h = host.trim();
+  return h.includes(':') && !h.startsWith('[') ? `[${h}]:${port}` : `${h}:${port}`;
+}
 
 function targetSummary(rule: ForwardRule): string {
   const targets = ruleTargets(rule).filter(t => t.enabled);
   const first = targets[0] ?? ruleTargets(rule)[0];
   if (!first) return '-';
   const suffix = targets.length > 1 ? ` (+${targets.length - 1})` : '';
-  return `${first.host}:${first.port}${suffix}`;
+  return `${formatTargetHostPort(first.host, first.port)}${suffix}`;
 }
 
 function formTargets(values: { targets?: RuleTargetInput[]; target_addr?: string; target_port?: number }): RuleTargetInput[] {
@@ -128,6 +134,13 @@ export default function Rules() {
   const [importText, setImportText] = useState('');
   const [importGroupId, setImportGroupId] = useState<number | undefined>(undefined);
   const [importResults, setImportResults] = useState<string[]>([]);
+  const [batchCreateOpen, setBatchCreateOpen] = useState(false);
+  const [batchGroupId, setBatchGroupId] = useState<number | undefined>(undefined);
+  const [batchProtocol, setBatchProtocol] = useState<'tcp_udp' | 'tcp' | 'udp'>('tcp_udp');
+  const [batchText, setBatchText] = useState('');
+  const [batchCreating, setBatchCreating] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [batchResults, setBatchResults] = useState<{ ok: boolean; text: string }[] | null>(null);
   const [editing, setEditing] = useState<ForwardRule | null>(null);
   const [loading, setLoading] = useState(false);
   const [createForm] = Form.useForm();
@@ -198,65 +211,46 @@ export default function Rules() {
       // The rejection is handled here rather than in a `catch` block because
       // this body is inside a useCallback, and wrapping it in try/catch/finally
       // trips react-hooks/preserve-manual-memoization.
-      const [rulesRes, groupsRes] = await Promise.allSettled([
-        api.get<unknown, ApiEnvelope<ForwardRule[]>>(rulesUrl),
-        api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups'),
-      ]);
-      // A read that failed keeps whatever is already on screen rather than
-      // blanking it: the rows are still the last known truth, and replacing
-      // them with an empty table is the false statement this guard exists to
-      // stop. Each list is applied on its own.
-      const rules = rulesRes.status === 'fulfilled' && rulesRes.value.code === 0
-        ? rulesRes.value
-        : null;
-      const groups = groupsRes.status === 'fulfilled' && groupsRes.value.code === 0
-        ? groupsRes.value
-        : null;
-      if (rules) setRules(rules.data || []);
-      if (groups) setGroups(groups.data || []);
-      setListLoadFailed(!rules || !groups);
       if (isAdmin) {
-        try {
-          const u = await api.get<unknown, ApiEnvelope<User[]>>('/admin/users');
-          setUsers(u.data || []);
-        } catch {
-          // Non-fatal: owner column falls back to "#uid" labels.
-          setUsers([]);
-        }
+        const [rulesRes, groupsRes, uRes] = await Promise.allSettled([
+          api.get<unknown, ApiEnvelope<ForwardRule[]>>(rulesUrl),
+          api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups'),
+          api.get<unknown, ApiEnvelope<User[]>>('/admin/users'),
+        ]);
+        const okRules = rulesRes.status === 'fulfilled' && rulesRes.value.code === 0 ? rulesRes.value : null;
+        const okGroups = groupsRes.status === 'fulfilled' && groupsRes.value.code === 0 ? groupsRes.value : null;
+        if (okRules) setRules(okRules.data || []);
+        if (okGroups) setGroups(okGroups.data || []);
+        setListLoadFailed(!okRules || !okGroups);
+        setUsers(uRes.status === 'fulfilled' && uRes.value.code === 0 ? (uRes.value.data || []) : []);
         setSelfQuota(null);
+        setSharedLoadFailed(false);
+        setSharedGroups([]);
       } else {
+        const [rulesRes, groupsRes, meRes, sgRes] = await Promise.allSettled([
+          api.get<unknown, ApiEnvelope<ForwardRule[]>>(rulesUrl),
+          api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups'),
+          api.get<unknown, ApiEnvelope<UserSelf>>('/user/me'),
+          api.get<unknown, ApiEnvelope<SharedGroupSummary[]>>('/groups/shared'),
+        ]);
+        const okRules = rulesRes.status === 'fulfilled' && rulesRes.value.code === 0 ? rulesRes.value : null;
+        const okGroups = groupsRes.status === 'fulfilled' && groupsRes.value.code === 0 ? groupsRes.value : null;
+        if (okRules) setRules(okRules.data || []);
+        if (okGroups) setGroups(okGroups.data || []);
+        setListLoadFailed(!okRules || !okGroups);
         setUsers([]);
-        // v1.0.7: a regular user only ever sees their own rules, so one /user/me
-        // read gives the quota needed to flag all of them. Non-fatal on failure.
-        try {
-          const me = await api.get<unknown, ApiEnvelope<UserSelf>>('/user/me');
-          setSelfQuota(me.data ? { used: me.data.traffic_used, limit: me.data.traffic_limit } : null);
-        } catch {
-          setSelfQuota(null);
-        }
-      }
-      // v0.4.12 PR1: shared inbound groups (admin-owned) for regular users.
-      // The endpoint wraps the payload in ApiResponse — a non-zero code is a
-      // load failure (NOT an empty "no lines" state), so we flag it and block
-      // rule creation rather than show an empty inbound dropdown.
-      // Admins get an empty list (they manage groups directly).
-      if (!isAdmin) {
-        try {
-          const sg = await api.get<unknown, ApiEnvelope<SharedGroupSummary[]>>('/groups/shared');
-          if (sg.code !== 0) {
-            setSharedLoadFailed(true);
-            setSharedGroups([]);
-          } else {
-            setSharedLoadFailed(false);
-            setSharedGroups(sg.data || []);
-          }
-        } catch {
+        setSelfQuota(
+          meRes.status === 'fulfilled' && meRes.value.code === 0 && meRes.value.data
+            ? { used: meRes.value.data.traffic_used, limit: meRes.value.data.traffic_limit }
+            : null,
+        );
+        if (sgRes.status === 'fulfilled' && sgRes.value.code === 0) {
+          setSharedLoadFailed(false);
+          setSharedGroups(sgRes.value.data || []);
+        } else {
           setSharedLoadFailed(true);
           setSharedGroups([]);
         }
-      } else {
-        setSharedLoadFailed(false);
-        setSharedGroups([]);
       }
     } finally { setLoading(false); }
   }, [filterOwnerUid, isAdmin, user?.id]);
@@ -323,6 +317,8 @@ export default function Rules() {
     load_balance_strategy?: string;
     upload_limit_mbps?: number;
     download_limit_mbps?: number;
+    max_connections?: number;
+    auto_restart_minutes?: number;
     tunnel_profile_id?: number | null;
     owner_uid?: number | null;
   }) => {
@@ -388,28 +384,27 @@ export default function Rules() {
   /** Copy: open the create modal pre-filled with the rule's values, but with
    *  a "-copy" name suffix and no listen_port (auto-assign). */
   const handleCopy = (r: ForwardRule) => {
-    createForm.setFieldsValue({
-      name: `${r.name}-copy`,
-      listen_port: null,
-      protocol: r.protocol,
-      device_group_in: r.device_group_in,
-      target_addr: r.target_addr,
-      target_port: r.target_port,
-      targets: ruleTargets(r),
-      load_balance_strategy: r.load_balance_strategy ?? 'first',
-      upload_limit_mbps: r.upload_limit_mbps ?? 0,
-      download_limit_mbps: r.download_limit_mbps ?? 0,
-      // v1.2.0: max_connections / auto_restart_minutes are NOT carried over —
-      // they're edit-only (the create path can't store them), so the copy starts
-      // uncapped and the user sets them via Edit if wanted.
-      // v1.2.15: PROXY protocol is part of how the rule talks to its target,
-      // and the create path stores it, so a copy keeps it.
-      proxy_protocol_send: r.proxy_protocol_send ?? 'off',
-      proxy_protocol_accept: r.proxy_protocol_accept ?? false,
-      proxy_protocol_trusted: r.proxy_protocol_trusted ?? '',
-    });
     setCreateTab('basic');
     setCreateOpen(true);
+    queueMicrotask(() => {
+      createForm.setFieldsValue({
+        name: `${r.name}-copy`,
+        listen_port: null,
+        protocol: r.protocol,
+        device_group_in: r.device_group_in,
+        target_addr: r.target_addr,
+        target_port: r.target_port,
+        targets: ruleTargets(r),
+        load_balance_strategy: r.load_balance_strategy ?? 'first',
+        upload_limit_mbps: r.upload_limit_mbps ?? 0,
+        download_limit_mbps: r.download_limit_mbps ?? 0,
+        max_connections: r.max_connections ?? 0,
+        auto_restart_minutes: r.auto_restart_minutes ?? 0,
+        proxy_protocol_send: r.proxy_protocol_send ?? 'off',
+        proxy_protocol_accept: r.proxy_protocol_accept ?? false,
+        proxy_protocol_trusted: r.proxy_protocol_trusted ?? '',
+      });
+    });
   };
 
   /** After an export: success, or a warning naming how many rules had no
@@ -509,6 +504,82 @@ const IMPORT_DEFAULTS = {
     if (results.length === 0) { message.error(t('importInvalidFormat')); return; }
     setImportResults(results);
     load(); // refresh rules in background
+  };
+
+  const batchParsed = useMemo(() => parseBatchCreateRules(batchText), [batchText]);
+
+  const openBatchCreate = () => {
+    const allowedIds = new Set((isAdmin ? groups.filter(g => g.group_type === 'in') : sharedGroups.filter(g => g.group_type === 'in')).map(g => g.id));
+    const defaultGid = selectedGroup != null && allowedIds.has(selectedGroup)
+      ? selectedGroup
+      : allowedIds.size === 1
+        ? Array.from(allowedIds)[0]
+        : undefined;
+    setBatchGroupId(defaultGid);
+    setBatchProtocol('tcp_udp');
+    setBatchText('');
+    setBatchResults(null);
+    setBatchCreateOpen(true);
+  };
+
+  const closeBatchCreate = () => {
+    if (batchCreating) return;
+    setBatchCreateOpen(false);
+    setBatchText('');
+    setBatchResults(null);
+  };
+
+  const handleBatchCreate = async () => {
+    if (!batchGroupId) {
+      message.error(t('selectInboundGroup'));
+      return;
+    }
+    const { entries, invalid } = parseBatchCreateRules(batchText);
+    if (invalid.length > 0) {
+      message.error(
+        t('batchCreateRulesInvalid').replace('{lines}', invalid.slice(0, 5).map(i => i.line).join(', ')),
+      );
+      return;
+    }
+    if (entries.length === 0) {
+      message.error(t('batchCreateRulesEmpty'));
+      return;
+    }
+    setBatchCreating(true);
+    setBatchProgress({ done: 0, total: entries.length });
+    const results: { ok: boolean; text: string }[] = [];
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const destText = formatTargetHostPort(entry.host, entry.port);
+        const portText = entry.listen_port != null ? `:${entry.listen_port}` : t('batchCreateRulesAutoPort');
+        try {
+          const res = await api.post<unknown, ApiEnvelope<null>>('/rules', {
+            name: entry.name,
+            listen_port: entry.listen_port,
+            ...IMPORT_DEFAULTS,
+            protocol: batchProtocol,
+            tunnel_profile_id: null,
+            device_group_in: batchGroupId,
+            device_group_out: null,
+            target_addr: entry.host,
+            target_port: entry.port,
+            targets: [{ host: entry.host, port: entry.port, enabled: true }],
+            owner_uid: filterOwnerUid ?? undefined,
+          });
+          if (res.code === 0) results.push({ ok: true, text: `${entry.name} (${portText}) → ${destText}` });
+          else results.push({ ok: false, text: `${entry.name}: ${res.message}` });
+        } catch {
+          results.push({ ok: false, text: `${entry.name}: ${t('batchCreateRulesNetworkError')}` });
+        }
+        setBatchProgress({ done: i + 1, total: entries.length });
+      }
+      setBatchResults(results);
+      load();
+    } finally {
+      setBatchCreating(false);
+      setBatchProgress(null);
+    }
   };
   const handleUpdate = async (values: {
     name?: string; listen_port?: number; protocol?: string;
@@ -793,24 +864,50 @@ const IMPORT_DEFAULTS = {
       render: (_: unknown, r: ForwardRule) => {
         const g = groupInfo.get(r.device_group_in);
         return g
-          ? <Tag>{g.name}</Tag>
+          ? <Tag color="cyan">{g.name}</Tag>
           : <Text type="secondary">{t('unknownGroup')} (#{r.device_group_in})</Text>;
       },
     },
-    { title: t('name'), dataIndex: 'name', key: 'name' },
+    // The name never narrows below a readable block, and the address columns
+    // below stay on one line, so a narrow window scrolls the table sideways
+    // instead of breaking a name or an IP across lines.
+    { title: t('name'), dataIndex: 'name', key: 'name', render: (v: string) => <Text strong className="rp-cell-name">{v}</Text> },
     {
       title: t('listenIp'), key: 'listen_ip', width: 160,
       render: (_: unknown, r: ForwardRule) => {
         // Several addresses read like several targets: first, "(+N)", all on hover.
+        // A small copy button puts "address:port" — what a client connects
+        // to — on the clipboard (an IPv6 address in brackets). With several
+        // connect addresses it copies the first, the one shown.
+        const connectHost = groupInfo.get(r.device_group_in)?.connect_host;
+        const first = splitHosts(connectHost)[0];
+        const endpoint = first ? formatTargetHostPort(first, r.listen_port) : '';
         return (
-          <HostSummary
-            value={groupInfo.get(r.device_group_in)?.connect_host}
-            empty={<Text type="secondary">{t('notConfigured')}</Text>}
-          />
+          <div className="rp-host-cell">
+            <div className="rp-cell-oneline is-host">
+              <HostSummary
+                value={connectHost}
+                empty={<Text type="secondary">{t('notConfigured')}</Text>}
+              />
+            </div>
+            {endpoint && (
+              <Tooltip title={t('copyConnectAddress').replace('{addr}', endpoint)}>
+                <Button
+                  type="text" size="small" className="rp-copy-btn"
+                  icon={<CopyOutlined />}
+                  aria-label={t('copyConnectAddress').replace('{addr}', endpoint)}
+                  onClick={async () => {
+                    if (await copyText(endpoint)) message.success(`${t('copied')}: ${endpoint}`);
+                    else message.error(t('copyFailed'));
+                  }}
+                />
+              </Tooltip>
+            )}
+          </div>
         );
       },
     },
-    { title: t('listenPort'), dataIndex: 'listen_port', key: 'listen_port', render: (v: number) => <span className="rp-mono">{v}</span> },
+    { title: t('listenPort'), dataIndex: 'listen_port', key: 'listen_port', render: (v: number) => <span className="rp-port-pill">{v}</span> },
     {
       title: t('protocol'), dataIndex: 'protocol', key: 'protocol',
       render: (p: string, r: ForwardRule) => (
@@ -840,10 +937,13 @@ const IMPORT_DEFAULTS = {
       render: (_: unknown, r: ForwardRule) => {
         // v1.0.9: a multi-target rule shows "first (+N)"; hovering lists every
         // enabled target IP so the admin can see the failover/round-robin pool.
-        const all = ruleTargets(r).filter(t => t.enabled).map(t => `${t.host}:${t.port}`);
-        const summary = <span className="rp-mono">{targetSummary(r)}</span>;
+        // The address stays on one line; a long one ends in "…" with the whole
+        // value as the title.
+        const all = ruleTargets(r).filter(t => t.enabled).map(t => formatTargetHostPort(t.host, t.port));
+        const text = targetSummary(r);
+        const summary = <span className="rp-mono rp-cell-oneline" title={text}>{text}</span>;
         return (
-          <Space size={4} wrap>
+          <Space size={4} className="rp-cell-oneline-row">
             {all.length > 1 ? (
               <Tooltip title={<div>{all.map((s, i) => <div key={i} className="rp-mono">{s}</div>)}</div>}>
                 {summary}
@@ -872,7 +972,11 @@ const IMPORT_DEFAULTS = {
     {
       title: t('traffic'), dataIndex: 'traffic_used', key: 'traffic_used',
       sorter: (a: ForwardRule, b: ForwardRule) => (a.traffic_used ?? 0) - (b.traffic_used ?? 0),
-      render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{formatBytes(v)}</span>,
+      render: (v: number) => (
+        <span className="rp-mono" style={{ whiteSpace: 'nowrap', color: v > 0 ? '#0f766e' : 'var(--rp-text-tertiary)' }}>
+          {formatBytes(v)}
+        </span>
+      ),
     },
     {
       // v1.2.14: no fixed width, and the buttons wrap, as on the users page.
@@ -977,109 +1081,141 @@ const IMPORT_DEFAULTS = {
     );
   };
 
-  /** v1.2.0: connection cap + scheduled restart. Shared by the create and edit
-   *  forms so the two can't drift (the rate-limit block above predates this and
-   *  is still duplicated).
-   *
-   *  Both fields are 0 = off. The cap's `extra` says the count is PER NODE,
-   *  because that isn't guessable: a rule on 3 nodes admits 3x the number typed
-   *  here.
-   *
-   *  The cap is disabled for a UDP-ONLY rule. It is enforced at accept(), which
-   *  UDP doesn't have — the panel would happily store the number and ship it to
-   *  the node, where nothing would ever read it. Showing an editable field that
-   *  silently does nothing is worse than showing a disabled one that says why.
-   *  A tcp_udp rule keeps it: the cap governs its TCP half. */
+  /** v1.2.0 → v1.3.3: connection cap + scheduled restart, paired side by side.
+   *  Standing multi-line prose lives behind the label "?" tooltip so the whole
+   *  forwarding tab fits on one screen without scrolling; only the UDP-only
+   *  disabled notice stays inline so a disabled box explains itself. */
   const renderConnectionControls = (proto?: string) => {
     const udpOnly = proto === 'udp';
     return (
-    <>
-      <Form.Item
-        name="max_connections"
-        label={t('maxConnections')}
-        extra={udpOnly ? t('maxConnectionsUdpUnsupported') : t('maxConnectionsHint')}
-        initialValue={0}
-      >
-        <InputNumber min={0} style={{ width: '100%', maxWidth: 252 }} placeholder="0" disabled={udpOnly} />
-      </Form.Item>
-      <Form.Item
-        name="auto_restart_minutes"
-        label={t('autoRestart')}
-        extra={t('autoRestartHint').replace('{min}', String(MIN_AUTO_RESTART_MINUTES))}
-        initialValue={0}
-        rules={[{
-          // Mirrors the API's floor. 0 = off is always allowed; anything between
-          // 1 and the floor would drop connections faster than clients reconnect.
-          validator: (_, value) => {
-            const v = Number(value ?? 0);
-            if (v === 0 || v >= MIN_AUTO_RESTART_MINUTES) return Promise.resolve();
-            return Promise.reject(new Error(
-              t('autoRestartTooSmall').replace('{min}', String(MIN_AUTO_RESTART_MINUTES))
-            ));
-          },
-        }]}
-      >
-        <InputNumber min={0} style={{ width: '100%' }} addonAfter={t('minutes')} placeholder="0" />
-      </Form.Item>
-    </>
+      <div className="rp-form-grid-2">
+        <Form.Item
+          name="max_connections"
+          label={<LabelWithTip text={t('maxConnections')} tip={t('maxConnectionsHint')} />}
+          extra={udpOnly ? t('maxConnectionsUdpUnsupported') : undefined}
+          initialValue={0}
+        >
+          <InputNumber min={0} style={{ width: '100%' }} placeholder="0" disabled={udpOnly} />
+        </Form.Item>
+        <Form.Item
+          name="auto_restart_minutes"
+          label={
+            <LabelWithTip
+              text={t('autoRestart')}
+              tip={t('autoRestartHint').replace('{min}', String(MIN_AUTO_RESTART_MINUTES))}
+            />
+          }
+          initialValue={0}
+          rules={[{
+            // Mirrors the API's floor. 0 = off is always allowed; anything between
+            // 1 and the floor would drop connections faster than clients reconnect.
+            validator: (_, value) => {
+              const v = Number(value ?? 0);
+              if (v === 0 || v >= MIN_AUTO_RESTART_MINUTES) return Promise.resolve();
+              return Promise.reject(new Error(
+                t('autoRestartTooSmall').replace('{min}', String(MIN_AUTO_RESTART_MINUTES))
+              ));
+            },
+          }]}
+        >
+          <InputNumber min={0} style={{ width: '100%' }} addonAfter={t('minutes')} placeholder="0" />
+        </Form.Item>
+      </div>
     );
   };
 
-  // Load-balance strategy field. The per-strategy explanation used to sit in an
-  // always-open Alert below the select, which is a lot of standing text for
-  // something you read once. It now hangs off a "?" on the label — hover to
-  // read, out of the way otherwise. Same pattern as the rate-limits label.
+  // Load-balance strategy field. The per-strategy explanation hangs off a "?"
+  // on the label — hover to read, out of the way otherwise.
   const renderStrategyField = () => (
     <Form.Item
       name="load_balance_strategy"
       initialValue="first"
       label={
-        <span>
-          {t('loadBalanceStrategy')}{' '}
-          <Tooltip
-            overlayStyle={{ maxWidth: 360 }}
-            title={
-              <div style={{ fontSize: 12 }}>
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>{t('lbStrategyBlockTitle')}</div>
-                <div>• {t('lbFirstDesc')}</div>
-                <div>• {t('lbRoundRobinDesc')}</div>
-                <div>• {t('lbFailoverDesc')}</div>
-                <div style={{ marginTop: 8, opacity: 0.75 }}>{t('lbStrategyBlockFooter')}</div>
-              </div>
-            }
-          >
-            <QuestionCircleOutlined style={{ color: '#999' }} />
-          </Tooltip>
+        <LabelWithTip
+          text={t('loadBalanceStrategy')}
+          maxWidth={360}
+          tip={
+            <div style={{ fontSize: 12 }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{t('lbStrategyBlockTitle')}</div>
+              <div>• {t('lbFirstDesc')}</div>
+              <div>• {t('lbRoundRobinDesc')}</div>
+              <div>• {t('lbFailoverDesc')}</div>
+              <div style={{ marginTop: 8, opacity: 0.75 }}>{t('lbStrategyBlockFooter')}</div>
+            </div>
+          }
+        />
+      }
+    >
+      <Select options={strategyOptions} style={{ width: '100%' }} />
+    </Form.Item>
+  );
+
+  /** v1.3.3: upload and download caps paired in one two-column row. */
+  const renderRateLimitsField = () => (
+    <Form.Item
+      label={
+        <span className="rp-label-with-tip">
+          <LabelWithTip
+            text={t('rateLimits')}
+            tip={<span style={{ whiteSpace: 'pre-line' }}>{t('rateLimitsTooltip')}</span>}
+          />
+          <span className="rp-label-inline-hint">({t('rateLimitsShortHint')})</span>
         </span>
       }
     >
-      <Select options={strategyOptions} style={{ maxWidth: 252 }} />
+      <div className="rp-form-grid-2">
+        <Form.Item name="upload_limit_mbps" noStyle initialValue={0}>
+          <InputNumber min={0} addonBefore={t('uploadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" />
+        </Form.Item>
+        <Form.Item name="download_limit_mbps" noStyle initialValue={0}>
+          <InputNumber min={0} addonBefore={t('downloadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" />
+        </Form.Item>
+      </div>
     </Form.Item>
+  );
+
+  /** Shared forwarding tab body for both create and edit modals. */
+  const renderForwardTab = (proto?: string) => (
+    <>
+      {renderTargetsEditor()}
+      <div className="rp-form-grid-2">
+        {renderStrategyField()}
+      </div>
+      {renderRateLimitsField()}
+      <div className="rp-rule-form-divider" />
+      {renderConnectionControls(proto)}
+      <ProxyProtocolFields proto={proto} t={t} />
+    </>
   );
 
   const renderTargetsEditor = () => (
     <Form.List name="targets" initialValue={[{ host: '', port: undefined as unknown as number, enabled: true }]}>
       {(fields, { add, remove, move }) => (
-        <Space orientation="vertical" style={{ width: '100%' }}>
-          <Text strong>{t('targets')}</Text>
-          {fields.map((field, index) => (
-            <Space key={field.key} align="baseline" wrap>
+        <div className="rp-targets-block">
+          <div className="rp-targets-header">
+            <Text strong>{t('targets')}</Text>
+            <Space size={6} wrap>
+              <Button size="small" icon={<PlusOutlined />} onClick={() => add({ host: '', port: undefined as unknown as number, enabled: true })}>{t('addTarget')}</Button>
+              <BulkTargetsButton t={t} />
+            </Space>
+          </div>
+          <div className="rp-targets-cols" aria-hidden="true">
+            <span className="is-required">{t('address')}</span>
+            <span className="is-required">{t('port')}</span>
+            <span />
+          </div>
+          {fields.map(({ key, name, ...restField }, index) => (
+            <div key={key} className="rp-target-row">
               <Form.Item
-                {...field}
-                name={[field.name, 'host']}
-                label={t('address')}
+                {...restField}
+                name={[name, 'host']}
                 rules={[{ required: true }]}
-                style={{ marginBottom: 8 }}
               >
-                {/* Wide enough for a full IPv6 literal (up to 39 chars) — 180px
-                    truncated them mid-address. On a phone the dialog is
-                    narrower than that, so it gives way to the screen. */}
-                <TargetHostInput fieldName={field.name} placeholder={t('targetAddressOrDest')} />
+                <TargetHostInput fieldName={name} placeholder={t('targetAddressOrDest')} ariaLabel={t('address')} />
               </Form.Item>
               <Form.Item
-                {...field}
-                name={[field.name, 'port']}
-                label={t('port')}
+                {...restField}
+                name={[name, 'port']}
                 rules={[
                   { required: true, message: t('targetPortInvalid') },
                   {
@@ -1091,29 +1227,26 @@ const IMPORT_DEFAULTS = {
                     },
                   },
                 ]}
-                style={{ marginBottom: 8 }}
               >
-                <InputNumber min={1} max={65535} placeholder={t('targetPort')} style={{ width: 110 }} />
+                <InputNumber min={1} max={65535} placeholder={t('targetPort')} aria-label={t('port')} style={{ width: '100%' }} />
               </Form.Item>
-              <Form.Item
-                {...field}
-                name={[field.name, 'enabled']}
-                valuePropName="checked"
-                initialValue={true}
-                style={{ marginBottom: 8 }}
-              >
-                <Switch size="small" />
-              </Form.Item>
-              <Button size="small" icon={<ArrowUpOutlined />} aria-label={t('moveTargetUp')} disabled={index === 0} onClick={() => move(index, index - 1)} />
-              <Button size="small" icon={<ArrowDownOutlined />} aria-label={t('moveTargetDown')} disabled={index === fields.length - 1} onClick={() => move(index, index + 1)} />
-              <Button size="small" danger icon={<DeleteOutlined />} aria-label={t('deleteTarget')} disabled={fields.length <= 1} onClick={() => remove(field.name)} />
-            </Space>
+              <div className="rp-target-row-actions">
+                <Form.Item
+                  {...restField}
+                  name={[name, 'enabled']}
+                  valuePropName="checked"
+                  initialValue={true}
+                  noStyle
+                >
+                  <Switch size="small" />
+                </Form.Item>
+                <Button size="small" icon={<ArrowUpOutlined />} aria-label={t('moveTargetUp')} disabled={index === 0} onClick={() => move(index, index - 1)} />
+                <Button size="small" icon={<ArrowDownOutlined />} aria-label={t('moveTargetDown')} disabled={index === fields.length - 1} onClick={() => move(index, index + 1)} />
+                <Button size="small" danger icon={<DeleteOutlined />} aria-label={t('deleteTarget')} disabled={fields.length <= 1} onClick={() => remove(name)} />
+              </div>
+            </div>
           ))}
-          <Space wrap>
-            <Button size="small" icon={<PlusOutlined />} onClick={() => add({ host: '', port: undefined as unknown as number, enabled: true })}>{t('addTarget')}</Button>
-            <BulkTargetsButton t={t} />
-          </Space>
-        </Space>
+        </div>
       )}
     </Form.List>
   );
@@ -1163,64 +1296,11 @@ const IMPORT_DEFAULTS = {
                 return { value: gid, label: g ? g.name : `${t('unknownGroup')} (#${gid})` };
               })}
           />
-          {selectedRowKeys.length > 0 && (
-            <Button icon={<DownloadOutlined />} onClick={handleExportSelected}>
-              {t('batchExport')} ({selectedRowKeys.length})
-            </Button>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Button icon={<PlayCircleOutlined />} onClick={() => handleBatchSetPaused(false)}>
-              {t('batchResume')} ({selectedRowKeys.length})
-            </Button>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Button icon={<PauseCircleOutlined />} onClick={() => handleBatchSetPaused(true)}>
-              {t('batchPause')} ({selectedRowKeys.length})
-            </Button>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Button onClick={() => { setMoveTarget(undefined); setMoveOpen(true); }}>
-              {t('batchMove')} ({selectedRowKeys.length})
-            </Button>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Popconfirm
-              title={t('batchRestartConfirm').replace('{count}', String(selectedRowKeys.length))}
-              description={t('restartConfirmDesc')}
-              onConfirm={handleBatchRestart}
-              okButtonProps={{ danger: true }}
-            >
-              <Button icon={<ThunderboltOutlined />}>
-                {t('batchRestart')} ({selectedRowKeys.length})
-              </Button>
-            </Popconfirm>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Popconfirm
-              title={t('batchResetTrafficConfirm').replace('{count}', String(selectedRowKeys.length))}
-              description={t('batchResetTrafficDesc')}
-              onConfirm={handleBatchResetTraffic}
-            >
-              <Button>
-                {t('batchResetTraffic')} ({selectedRowKeys.length})
-              </Button>
-            </Popconfirm>
-          )}
-          {selectedRowKeys.length > 0 && (
-            <Popconfirm
-              title={t('batchDeleteConfirm').replace('{count}', String(selectedRowKeys.length))}
-              onConfirm={handleBatchDelete}
-              okButtonProps={{ danger: true }}
-            >
-              <Button danger icon={<DeleteOutlined />}>
-                {t('batchDelete')} ({selectedRowKeys.length})
-              </Button>
-            </Popconfirm>
-          )}
           <Button icon={<ReloadOutlined />} onClick={load}>{t('refresh')}</Button>
           <Dropdown menu={{ items: exportMenuItems }}>
             <Button icon={<DownloadOutlined />}>{t('exportImport')}</Button>
           </Dropdown>
+          <Button icon={<PlusOutlined />} disabled={!isAdmin && sharedLoadFailed} onClick={openBatchCreate}>{t('batchCreateRules')}</Button>
           <Button type="primary" icon={<PlusOutlined />} disabled={!isAdmin && sharedLoadFailed} onClick={() => { createForm.resetFields(); setCreateTab('basic'); setCreateOpen(true); }}>{t('addRule')}</Button>
         </Space>
       </div>
@@ -1250,6 +1330,56 @@ const IMPORT_DEFAULTS = {
           title={t('loadFailed')}
           description={t('loadFailedRetry')}
         />
+      )}
+      {selectedRowKeys.length > 0 && (
+        <div className="rp-selection-bar">
+          <Space size={8} wrap>
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>{selectedRowKeys.length}</Tag>
+            <Button size="small" icon={<PlayCircleOutlined />} onClick={() => handleBatchSetPaused(false)}>
+              {t('batchResume')} ({selectedRowKeys.length})
+            </Button>
+            <Button size="small" icon={<PauseCircleOutlined />} onClick={() => handleBatchSetPaused(true)}>
+              {t('batchPause')} ({selectedRowKeys.length})
+            </Button>
+            <Button size="small" onClick={() => { setMoveTarget(undefined); setMoveOpen(true); }}>
+              {t('batchMove')} ({selectedRowKeys.length})
+            </Button>
+            <Button size="small" icon={<DownloadOutlined />} onClick={handleExportSelected}>
+              {t('batchExport')} ({selectedRowKeys.length})
+            </Button>
+            <Popconfirm
+              title={t('batchRestartConfirm').replace('{count}', String(selectedRowKeys.length))}
+              description={t('restartConfirmDesc')}
+              onConfirm={handleBatchRestart}
+              okButtonProps={{ danger: true }}
+            >
+              <Button size="small" icon={<ThunderboltOutlined />}>
+                {t('batchRestart')} ({selectedRowKeys.length})
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title={t('batchResetTrafficConfirm').replace('{count}', String(selectedRowKeys.length))}
+              description={t('batchResetTrafficDesc')}
+              onConfirm={handleBatchResetTraffic}
+            >
+              <Button size="small">
+                {t('batchResetTraffic')} ({selectedRowKeys.length})
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title={t('batchDeleteConfirm').replace('{count}', String(selectedRowKeys.length))}
+              onConfirm={handleBatchDelete}
+              okButtonProps={{ danger: true }}
+            >
+              <Button size="small" danger icon={<DeleteOutlined />}>
+                {t('batchDelete')} ({selectedRowKeys.length})
+              </Button>
+            </Popconfirm>
+          </Space>
+          <Button size="small" type="text" onClick={() => setSelectedRowKeys([])}>
+            {t('cancel')}
+          </Button>
+        </div>
       )}
       <Table
         rowSelection={{ selectedRowKeys, onChange: (keys) => setSelectedRowKeys(keys as number[]) }}
@@ -1298,33 +1428,15 @@ const IMPORT_DEFAULTS = {
             },
             {
               key: 'forward',
+              forceRender: true,
               label: t('tabForward'),
-              children: (<>
-                {renderTargetsEditor()}
-                {renderStrategyField()}
-                <Form.Item
-                  label={<span>{t('rateLimits')} <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{t('rateLimitsTooltip')}</span>} overlayStyle={{ maxWidth: 340 }}><QuestionCircleOutlined style={{ color: '#999' }} /></Tooltip></span>}
-                  extra={t('rateLimitsHint')}
-                >
-                  <Space orientation="vertical" style={{ width: '100%' }}>
-                    <Form.Item name="upload_limit_mbps" noStyle initialValue={0}><InputNumber min={0} addonBefore={t('uploadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" /></Form.Item>
-                    <Form.Item name="download_limit_mbps" noStyle initialValue={0}><InputNumber min={0} addonBefore={t('downloadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" /></Form.Item>
-                  </Space>
-                </Form.Item>
-                <ProxyProtocolFields proto={createProto} t={t} />
-                {/* v1.2.0: the connection cap / auto-restart controls are
-                    deliberately EDIT-ONLY. The atomic create transaction
-                    (create_rule_with_guard) doesn't carry them, so offering them
-                    here would silently discard whatever the user typed. They are
-                    also settings you tune after watching a rule misbehave, not
-                    ones you can guess up front. */}
-              </>),
+              children: renderForwardTab(createProto),
             },
           ]} />
         </Form>
       </Modal>
 
-      <Modal title={t('editRule')} open={editOpen} onCancel={() => setEditOpen(false)} onOk={() => editForm.submit()} okText={t('save')} cancelText={t('cancel')} width={620}>
+      <Modal title={t('editRule')} open={editOpen} onCancel={() => setEditOpen(false)} onOk={() => editForm.submit()} okText={t('save')} cancelText={t('cancel')} width={540}>
         <Form form={editForm} onFinish={handleUpdate} onFinishFailed={onSaveFailed(setEditTab)} layout="vertical" className="rp-rule-form">
           <Tabs activeKey={editTab} onChange={(k) => setEditTab(k as RuleTab)} items={[
             {
@@ -1356,24 +1468,126 @@ const IMPORT_DEFAULTS = {
               // "targets cleared" and rejected with "add at least one target".
               forceRender: true,
               label: t('tabForward'),
-              children: (<>
-                {renderTargetsEditor()}
-                {renderStrategyField()}
-                <Form.Item
-                  label={<span>{t('rateLimits')} <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{t('rateLimitsTooltip')}</span>} overlayStyle={{ maxWidth: 340 }}><QuestionCircleOutlined style={{ color: '#999' }} /></Tooltip></span>}
-                  extra={t('rateLimitsHint')}
-                >
-                  <Space orientation="vertical" style={{ width: '100%' }}>
-                    <Form.Item name="upload_limit_mbps" noStyle initialValue={0}><InputNumber min={0} addonBefore={t('uploadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" /></Form.Item>
-                    <Form.Item name="download_limit_mbps" noStyle initialValue={0}><InputNumber min={0} addonBefore={t('downloadLimit')} addonAfter="Mbps" style={{ width: '100%' }} placeholder="0" /></Form.Item>
-                  </Space>
-                </Form.Item>
-                <ProxyProtocolFields proto={editProto} t={t} />
-                {renderConnectionControls(editProto)}
-              </>),
+              children: renderForwardTab(editProto),
             },
           ]} />
         </Form>
+      </Modal>
+
+      <Modal
+        title={t('batchCreateRulesTitle')}
+        open={batchCreateOpen}
+        onCancel={closeBatchCreate}
+        onOk={batchResults ? undefined : handleBatchCreate}
+        okText={t('create')}
+        cancelText={t('cancel')}
+        confirmLoading={batchCreating}
+        width={600}
+        footer={batchResults ? <Button onClick={closeBatchCreate}>{t('close')}</Button> : undefined}
+      >
+        {!batchResults ? (
+          <>
+            {filterOwnerUid && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                title={t('creatingRuleFor').replace('{user}', userMap.get(filterOwnerUid) ?? `#${filterOwnerUid}`)}
+              />
+            )}
+            <div className="rp-form-grid-2">
+              <Form.Item label={t('inboundGroup')} required style={{ marginBottom: 12 }}>
+                <Select
+                  aria-label={t('inboundGroup')}
+                  value={batchGroupId}
+                  onChange={setBatchGroupId}
+                  options={allInGroups.map(g => ({ value: g.id, label: g.name }))}
+                  placeholder={allInGroups.length ? t('select') : t('createGroupFirst')}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+              <Form.Item label={t('protocol')} required style={{ marginBottom: 12 }}>
+                <Select
+                  aria-label={t('protocol')}
+                  value={batchProtocol}
+                  onChange={(v) => setBatchProtocol(v as 'tcp_udp' | 'tcp' | 'udp')}
+                  options={protocolOptions}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </div>
+            {renderHostHint(batchGroupId)}
+            <Form.Item label={t('batchCreateRulesLabel')} style={{ marginBottom: 6 }}>
+              <TextArea
+                rows={8}
+                value={batchText}
+                onChange={(e) => setBatchText(e.target.value)}
+                aria-label={t('batchCreateRulesLabel')}
+                placeholder={'HK-1 198.51.100.1:443\nJP-1 example.com:8443 20001\n[2001:db8::1]:443'}
+              />
+            </Form.Item>
+            <Text type="secondary" style={{ display: 'block', fontSize: 12.5 }}>
+              {t('batchCreateRulesHint')}
+            </Text>
+            {batchText.trim() !== '' && (
+              <div style={{ marginTop: 8 }}>
+                {batchParsed.invalid.length > 0 ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title={t('batchCreateRulesInvalid').replace('{lines}', batchParsed.invalid.slice(0, 5).map(i => i.line).join(', '))}
+                  />
+                ) : (
+                  <Text type="secondary" style={{ fontSize: 12.5 }}>
+                    {t('batchCreateRulesPreview').replace('{count}', String(batchParsed.entries.length))}
+                  </Text>
+                )}
+              </div>
+            )}
+            {batchCreating && batchProgress && (
+              <div style={{ marginTop: 8 }} aria-live="polite">
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {t('batchCreateRulesProgress')
+                    .replace('{done}', String(batchProgress.done))
+                    .replace('{total}', String(batchProgress.total))}
+                </Text>
+              </div>
+            )}
+          </>
+        ) : (
+          <div aria-live="polite" aria-label={t('batchCreateRulesTitle')}>
+            <Alert
+              type={batchResults.every(r => r.ok) ? 'success' : 'warning'}
+              showIcon
+              style={{ marginBottom: 12 }}
+              title={t('batchCreateRulesDone')
+                .replace('{ok}', String(batchResults.filter(r => r.ok).length))
+                .replace('{fail}', String(batchResults.filter(r => !r.ok).length))}
+            />
+            <div style={{ maxHeight: 300, overflowY: 'auto' }}>
+              {batchResults.map((r, i) => (
+                <div
+                  key={i}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontFamily: 'var(--rp-font-mono)',
+                    fontSize: 13,
+                    lineHeight: 1.8,
+                  }}
+                >
+                  {r.ok ? (
+                    <CheckCircleFilled style={{ color: 'var(--rp-success)', flexShrink: 0 }} />
+                  ) : (
+                    <CloseCircleFilled style={{ color: 'var(--rp-danger)', flexShrink: 0 }} />
+                  )}
+                  <span>{r.text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal title={t('import')} open={importOpen} onCancel={() => { setImportOpen(false); setImportText(''); setImportResults([]); }}
@@ -1554,15 +1768,27 @@ function ProbeOutcomeTag({ o, t }: { o: DiagnoseTargetResult['outcome']; t: (k: 
   return <Tag>?</Tag>;
 }
 
+function LabelWithTip({ text, tip, maxWidth = 340 }: { text: string; tip: React.ReactNode; maxWidth?: number }) {
+  return (
+    <span className="rp-label-with-tip">
+      <span>{text}</span>
+      <Tooltip title={tip} styles={{ root: { maxWidth } }}>
+        <QuestionCircleOutlined aria-hidden="true" className="rp-label-tip-icon" />
+      </Tooltip>
+    </span>
+  );
+}
+
 /** v1.2.15: the target host box also takes `host:port`. "1.2.3.4:443",
  *  "example.com:8443" or "[2001:db8::1]:443" splits on blur into the host and
  *  port boxes of the same row. A bare IPv6 address is left alone — the dest
  *  grammar needs brackets around one before a port. */
-function TargetHostInput({ fieldName, value, onChange, placeholder }: {
+function TargetHostInput({ fieldName, value, onChange, placeholder, ariaLabel }: {
   fieldName: number;
   value?: string;
   onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   placeholder?: string;
+  ariaLabel?: string;
 }) {
   const form = Form.useFormInstance();
   const split = () => {
@@ -1574,7 +1800,7 @@ function TargetHostInput({ fieldName, value, onChange, placeholder }: {
   };
   return (
     <Input value={value} onChange={onChange} onBlur={split} placeholder={placeholder}
-      style={{ width: 'min(320px, 100vw - 100px)' }} />
+      aria-label={ariaLabel} style={{ width: '100%' }} />
   );
 }
 
@@ -1608,42 +1834,48 @@ function BulkTargetsButton({ t }: { t: (k: string) => string }) {
   );
 }
 
-/** v1.2.15: a rule's PROXY protocol settings, in the create and edit forms.
- *  TCP only: on a UDP rule the controls are disabled and say why. The trusted
- *  sources only matter when accepting, so that box appears with the switch. */
+/** v1.2.15 → v1.3.3: a rule's PROXY protocol settings, paired side by side.
+ *  TCP only: on a UDP rule the controls are disabled and say why. Long prose
+ *  lives in the label "?" tooltip so the modal stays compact; trusted sources
+ *  appear below only once accepting is turned on. */
 function ProxyProtocolFields({ proto, t }: { proto?: string; t: (k: string) => string }) {
   const form = Form.useFormInstance();
   const accept = Form.useWatch('proxy_protocol_accept', form);
   const udpOnly = proto === 'udp';
   return (
     <>
-      <Form.Item
-        name="proxy_protocol_send"
-        label={t('ppSend')}
-        extra={udpOnly ? t('ppUdpUnsupported') : t('ppSendHint')}
-        initialValue="off"
-      >
-        <Select
-          disabled={udpOnly}
-          style={{ maxWidth: 252 }}
-          options={[
-            { value: 'off', label: t('ppOff') },
-            { value: 'v1', label: t('ppV1') },
-            { value: 'v2', label: t('ppV2') },
-          ]}
-        />
-      </Form.Item>
-      <Form.Item
-        name="proxy_protocol_accept"
-        label={t('ppAccept')}
-        extra={t('ppAcceptHint')}
-        valuePropName="checked"
-        initialValue={false}
-      >
-        <Switch disabled={udpOnly} />
-      </Form.Item>
+      <div className="rp-form-grid-2">
+        <Form.Item
+          name="proxy_protocol_send"
+          label={<LabelWithTip text={t('ppSend')} tip={t('ppSendHint')} />}
+          extra={udpOnly ? t('ppUdpUnsupported') : undefined}
+          initialValue="off"
+        >
+          <Select
+            disabled={udpOnly}
+            style={{ width: '100%' }}
+            options={[
+              { value: 'off', label: t('ppOff') },
+              { value: 'v1', label: t('ppV1') },
+              { value: 'v2', label: t('ppV2') },
+            ]}
+          />
+        </Form.Item>
+        <Form.Item
+          name="proxy_protocol_accept"
+          label={<LabelWithTip text={t('ppAccept')} tip={t('ppAcceptHint')} />}
+          valuePropName="checked"
+          initialValue={false}
+        >
+          <Switch disabled={udpOnly} />
+        </Form.Item>
+      </div>
       {accept && !udpOnly && (
-        <Form.Item name="proxy_protocol_trusted" label={t('ppTrusted')} extra={t('ppTrustedHint')} initialValue="">
+        <Form.Item
+          name="proxy_protocol_trusted"
+          label={<LabelWithTip text={t('ppTrusted')} tip={t('ppTrustedHint')} />}
+          initialValue=""
+        >
           <Input placeholder="203.0.113.7, 10.0.0.0/8" />
         </Form.Item>
       )}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Spin, Result, Empty, message, Typography, Space } from 'antd';
+import { Spin, Result, Empty, message, Space } from 'antd';
 import {
   DndContext,
   KeyboardSensor,
@@ -14,8 +14,8 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { LineChartOutlined, ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { LineChartOutlined, ArrowUpOutlined, ArrowDownOutlined, CloseOutlined } from '@ant-design/icons';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api/client';
 import type { ApiEnvelope, LatencyGroupCount, NodeStatus, SharedNodeSummary, NodeDisplayRow, NodeLiveRate } from '../api/types';
 import { useI18n } from '../i18n/context';
@@ -69,6 +69,18 @@ export default function NodeStatus() {
   const { isAdmin } = useAuth();
   const isMobile = useIsMobile();
   const navigate = useNavigate();
+  // v1.3.3: the dashboard's "离线 N" link lands here with ?status=offline. The
+  // filter is URL state like the rules page's filters, so a link can be shared
+  // and a refresh keeps the view.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const offlineOnly = searchParams.get('status') === 'offline';
+  const clearOfflineFilter = () => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('status');
+      return next;
+    }, { replace: true });
+  };
 
   const [adminRows, setAdminRows] = useState<NodeStatus[] | null>(null);
   // v1.2.21: the device groups that have latency targets configured.
@@ -189,8 +201,20 @@ export default function NodeStatus() {
       loadLatencyGroups();
     }
     refresh();
-    const ti = setInterval(refresh, 5000);
-    return () => clearInterval(ti);
+    const ti = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 5000);
+    const onVis = () => {
+      if (!document.hidden) {
+        void refresh();
+        void loadLiveRates();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(ti);
+      document.removeEventListener('visibilitychange', onVis);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin]);
 
@@ -213,7 +237,14 @@ export default function NodeStatus() {
       return live ? { ...r, upload_bps: live.upload_bps, download_bps: live.download_bps } : r;
     });
   }, [baseRows, liveRates]);
-  const groups = useMemo(() => (rows ? stableGroupedRows(rows) : null), [rows]);
+  const groups = useMemo(() => {
+    if (!rows) return null;
+    // v1.3.3: ?status=offline shows only the machines that are down — the
+    // dashboard's "离线 N" link lands here. Placeholder rows (a group with no
+    // node reporting yet) carry no node_id and are not offline machines.
+    const shown = offlineOnly ? rows.filter((r) => r.node_id && r.online !== true) : rows;
+    return stableGroupedRows(shown);
+  }, [rows, offlineOnly]);
   // v1.2.16: "upgrade all" — every node the per-node button would accept, across
   // all groups (same eligibility ladder). Admin only.
   // Where the icon is lined up: it sits in the page header row, over the first
@@ -269,11 +300,26 @@ export default function NodeStatus() {
     return (
       <>
         <h2 className="rp-page-title"><LineChartOutlined /> {title}</h2>
-        <Result
-          status="info"
-          icon={<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-          title={isAdmin ? t('noNodesHint') : t('adminNoLines')}
-        />
+        {offlineOnly ? (
+          // The filter is on but nothing is down — say that, and give it a way
+          // back instead of looking like the whole fleet vanished.
+          <Result
+            status="success"
+            title={t('nodeStatusFilteredEmpty')}
+            extra={(
+              <button type="button" className="rp-filter-chip" onClick={clearOfflineFilter}>
+                <CloseOutlined aria-hidden="true" />
+                {t('clearOfflineFilter')}
+              </button>
+            )}
+          />
+        ) : (
+          <Result
+            status="info"
+            icon={<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+            title={isAdmin ? t('noNodesHint') : t('adminNoLines')}
+          />
+        )}
       </>
     );
   }
@@ -324,7 +370,7 @@ export default function NodeStatus() {
           }
         : undefined,
       onOpenGroupLatency: isAdmin && latencyGroups.has(gid)
-        ? () => navigate(`/groups/${gid}/latency`)
+        ? () => navigate(`/latency?group=${gid}`)
         : undefined,
       onBatchUpgraded: isAdmin ? refresh : undefined,
     };
@@ -352,18 +398,28 @@ export default function NodeStatus() {
       <div ref={pageHeaderRef} className="rp-page-header rp-page-header-sticky">
         <h2 className="rp-page-title" data-upgrade-obstacle=""><LineChartOutlined /> {title}</h2>
         <Space wrap size={[12, 8]}>
-          {all && all.total > 0 && (
-            <Typography.Text type="secondary" style={{ fontSize: 13 }} data-testid="all-nodes-rate" data-upgrade-obstacle="">
-              {t('onlineNodesOfTotal').replace('{online}', String(all.online)).replace('{total}', String(all.total))}
-              {' · '}
-              <ArrowUpOutlined /> {formatBps(all.up)} <ArrowDownOutlined /> {formatBps(all.down)}
-              {all.hasTotals && (
-                <span data-testid="all-nodes-traffic" title={t('allNodesTrafficTip')}>
-                  {' · '}{t('allNodesTraffic')} <ArrowUpOutlined /> {formatBytes(all.totalUp)} <ArrowDownOutlined /> {formatBytes(all.totalDown)}
+          {all && all.total > 0 && (() => {
+            const onlineState = all.online === 0 ? 'offline' : all.online === all.total ? 'online' : 'partial';
+            return (
+              <span className="rp-telemetry-bar" data-testid="all-nodes-rate" data-upgrade-obstacle="">
+                <span className={`rp-telemetry-pill is-${onlineState}`} data-testid="all-nodes-online-pill" data-status={onlineState}>
+                  <span className={`rp-status-dot is-${onlineState}`} style={{ marginInlineEnd: 2 }} aria-hidden="true" />
+                  {t('onlineNodesOfTotal').replace('{online}', String(all.online)).replace('{total}', String(all.total))}
                 </span>
-              )}
-            </Typography.Text>
-          )}
+                <span className="rp-telemetry-pill">
+                  <span className="rp-rate-up"><ArrowUpOutlined /> {formatBps(all.up)}</span>
+                  <span className="rp-rate-down"><ArrowDownOutlined /> {formatBps(all.down)}</span>
+                </span>
+                {all.hasTotals && (
+                  <span className="rp-telemetry-pill is-total" data-testid="all-nodes-traffic" title={t('allNodesTrafficTip')}>
+                    <span className="rp-telemetry-label">{t('allNodesTraffic')}</span>
+                    <span className="rp-rate-up"><ArrowUpOutlined /> {formatBytes(all.totalUp)}</span>
+                    <span className="rp-rate-down"><ArrowDownOutlined /> {formatBytes(all.totalDown)}</span>
+                  </span>
+                )}
+              </span>
+            );
+          })()}
           {upgradableAll.length > 0 && (
             <UpgradeSlot rowRef={pageHeaderRef} tablesRef={groupsRef}>
               <UpgradeAllButton
@@ -378,6 +434,20 @@ export default function NodeStatus() {
           )}
         </Space>
       </div>
+      {/* v1.3.3: while the offline filter is on, say so — otherwise a page with
+          two groups looks like the fleet shrank — and offer one click back. */}
+      {offlineOnly && (
+        <div className="rp-filter-banner" data-testid="offline-filter-banner">
+          <span className="rp-filter-banner-label">
+            <span className="rp-status-dot is-offline" aria-hidden="true" />
+            {t('offlineOnlyActive')}
+          </span>
+          <button type="button" className="rp-filter-chip" onClick={clearOfflineFilter}>
+            <CloseOutlined aria-hidden="true" />
+            {t('clearOfflineFilter')}
+          </button>
+        </div>
+      )}
       <div ref={groupsRef}>
         {canReorder ? (
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>

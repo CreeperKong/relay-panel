@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// The config-protocol version this panel/node build speaks.
 ///
-/// v0.4.0 introduces a deliberate compatibility gate (see ROADMAP-v0.4.md
-/// "Compatibility strategy"): the node sends this in an
+/// v0.4.0 introduces a deliberate compatibility gate: the node sends this in an
 /// `X-Config-Protocol-Version` header on `get_config` and WS upgrade; the panel
 /// refuses to build/send config on mismatch (the node keeps its cached config).
 ///
@@ -150,6 +149,13 @@ pub const LATENCY_DEFAULT_INTERVAL_SECS: u32 = 10;
 /// claims more): the 5 s minimum interval gives 12, this leaves a wide margin.
 pub const LATENCY_MAX_SENT_PER_MINUTE: u32 = 60;
 
+/// A TCP handshake that finished only after this many milliseconds went through
+/// a retransmit: Linux resends a lost first SYN after one second, so such a
+/// handshake completes at about 1000 ms plus the real round trip. The node
+/// counts these apart from normal probes, and the panel uses the same bound to
+/// check a report's retransmit figures for consistency.
+pub const LATENCY_RETRANSMIT_MS: f64 = 1000.0;
+
 /// How a latency target is probed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -213,6 +219,25 @@ pub struct LatencySample {
     pub rtt_sum_ms: f64,
     pub rtt_min_ms: f64,
     pub rtt_max_ms: f64,
+    /// Of the answered probes, how many were TCP retransmits (the handshake
+    /// finished, but only after the first SYN was resent, so it took a second
+    /// or more), and the sum of their round trips in milliseconds. They are
+    /// still counted in `rtt_sum_ms` / `rtt_min_ms` / `rtt_max_ms`, so a panel
+    /// that does not know these fields reads the same numbers as before.
+    /// `None`: the node does not report it (an older node, or an ICMP target,
+    /// which has no handshake to retransmit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrans: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrans_sum_ms: Option<f64>,
+    /// The largest round trip among the answered probes that were NOT
+    /// retransmits, in milliseconds: the line's slowest normal handshake.
+    /// `rtt_max_ms` keeps counting every answered probe. `None`: the node does
+    /// not report it (an older node, or an ICMP target, whose plain maximum is
+    /// already the maximum), or every answered probe was a retransmit, or
+    /// nothing answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_max_ms: Option<f64>,
     /// The node cannot probe this target this way at all (ICMP without the
     /// privilege to open a socket). Not packet loss: the panel stores no data
     /// for it and only remembers that the node cannot do it.
@@ -279,6 +304,8 @@ pub struct ListenerConfig {
     /// on for a group that has such a node.
     #[serde(default, skip_serializing_if = "ProxyProtocolConfig::is_off")]
     pub proxy_protocol: ProxyProtocolConfig,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_local_targets: bool,
     // v0.4.7: the placeholder `speed_limit` / `ip_limit` wire fields were
     // removed. They were always None and no node ever read them. The DB columns
     // on users/plans are kept (deprecated) to avoid a pointless migration, but
@@ -388,9 +415,34 @@ pub fn expand_protocols(protocol: &str) -> Vec<Protocol> {
 ///
 /// `targets` is resolved by the caller because it needs a DB lookup (outbound
 /// group's connect_host) — that async step can't live in this pure function.
+pub fn is_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 127 || o[0] == 0 || (o[0] == 169 && o[1] == 254) || ip.is_broadcast()
+}
+
+pub fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_local_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                return true;
+            }
+            v6.to_ipv4().is_some_and(is_local_ipv4)
+        }
+    }
+}
+
 pub fn build_listeners_for_rule(
     rule: &crate::models::ForwardRule,
     targets: Vec<String>,
+) -> Vec<ListenerConfig> {
+    build_listeners_for_rule_scoped(rule, targets, false)
+}
+
+pub fn build_listeners_for_rule_scoped(
+    rule: &crate::models::ForwardRule,
+    targets: Vec<String>,
+    block_local_targets: bool,
 ) -> Vec<ListenerConfig> {
     // v0.4.0: the node transport is read DIRECTLY from the rule's stored
     // `node_transport` column. The panel derives this from `public_transport`
@@ -437,6 +489,7 @@ pub fn build_listeners_for_rule(
             } else {
                 ProxyProtocolConfig::default()
             },
+            block_local_targets,
         })
         .collect()
 }
@@ -769,6 +822,18 @@ pub struct StatusReport {
     /// CONFIG_PROTOCOL_VERSION.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub latency: Vec<LatencySample>,
+    /// System-wide TCP connections (Linux `/proc/net/snmp` `Tcp: CurrEstab`,
+    /// covering both IPv4 and IPv6 services such as SSH, web, proxies, and
+    /// forwarded TCP). Additive optional field — does NOT bump
+    /// CONFIG_PROTOCOL_VERSION. Older nodes omit it and the panel falls back
+    /// to `active_connections`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_connections: Option<u32>,
+    /// System-wide UDP sockets (Linux `/proc/net/sockstat` `UDP: inuse` +
+    /// `/proc/net/sockstat6` `UDP6: inuse`, covering services such as NTP/DNS
+    /// and active UDP sessions). Additive optional field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_connections: Option<u32>,
 }
 
 /// One mounted disk filesystem in a [`StatusReport`]: bytes, not a percentage,
@@ -1259,6 +1324,10 @@ pub struct CreateRuleRequest {
     /// config). None/omitted = legacy behavior (use public_transport/ws_path).
     #[serde(default)]
     pub tunnel_profile_id: Option<i64>,
+    #[serde(default)]
+    pub max_connections: Option<i32>,
+    #[serde(default)]
+    pub auto_restart_minutes: Option<i32>,
     /// v1.2.15: PROXY protocol header sent to the target (TCP only). Off when
     /// omitted.
     #[serde(default)]
@@ -2079,6 +2148,30 @@ mod tests {
         assert_eq!(r.latency.len(), 1);
         assert!(!r.latency[0].unsupported);
         assert_eq!(r.latency[0].lost, 1);
+    }
+
+    /// The retransmit fields are optional on the wire in both directions: an
+    /// old node's report has none, and a sample without them does not write
+    /// them out, so an old panel never meets an unknown field.
+    #[test]
+    fn latency_sample_retransmit_fields_are_optional_on_the_wire() {
+        let old = r#"{"target_id":3,"minute_ts":600,"sent":6,"lost":1,
+            "rtt_sum_ms":50.0,"rtt_min_ms":8.0,"rtt_max_ms":12.0}"#;
+        let s: LatencySample = serde_json::from_str(old).unwrap();
+        assert_eq!((s.retrans, s.retrans_sum_ms), (None, None));
+        assert_eq!(s.normal_max_ms, None);
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("retrans") && !out.contains("normal_max"));
+
+        let new = r#"{"target_id":3,"minute_ts":600,"sent":6,"lost":1,
+            "rtt_sum_ms":1250.0,"rtt_min_ms":8.0,"rtt_max_ms":1100.0,
+            "retrans":1,"retrans_sum_ms":1100.0,"normal_max_ms":22.0}"#;
+        let s: LatencySample = serde_json::from_str(new).unwrap();
+        assert_eq!((s.retrans, s.retrans_sum_ms), (Some(1), Some(1100.0)));
+        assert_eq!(s.normal_max_ms, Some(22.0));
+        let again: LatencySample =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(again, s);
     }
 
     #[test]

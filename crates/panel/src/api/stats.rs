@@ -313,16 +313,23 @@ pub async fn get_node_status(
     // endpoint uses, so the admin /nodes board and the user /nodes/shared board
     // never disagree about who's online. The frontend must NOT recompute it.
     let now = chrono::Utc::now();
-    // The panel-wide group display order, read once. The page lists groups by
-    // it; a group missing here (its record outlived it) just sorts last.
-    let sort_orders: std::collections::HashMap<i64, i32> = match state.db.list_groups(&scope).await
-    {
-        Ok(groups) => groups.into_iter().map(|g| (g.id, g.sort_order)).collect(),
-        Err(e) => {
-            tracing::warn!("get_node_status: list_groups failed: {}", e);
-            Default::default()
-        }
-    };
+    // Single group fetch provides both names and display sort_order (replaces
+    // the old per-node find_name_by_id N+1 query).
+    let (group_info, groups_loaded): (std::collections::HashMap<i64, (String, i32)>, bool) =
+        match state.db.list_groups(&scope).await {
+            Ok(groups) => (
+                groups
+                    .into_iter()
+                    .map(|g| (g.id, (g.name, g.sort_order)))
+                    .collect(),
+                true,
+            ),
+            Err(e) => {
+                tracing::warn!("get_node_status: list_groups failed: {}", e);
+                (Default::default(), false)
+            }
+        };
+    let geoip_cache = crate::api::geoip::read_all_cache(state.db.as_ref()).await;
     for (key, value) in &rows {
         let (group_id, node_id_from_key) = match parse_status_key(key) {
             Some(parsed) => parsed,
@@ -333,20 +340,24 @@ pub async fn get_node_status(
             Err(_) => continue,
         };
 
-        // Look up the group name from device_groups, scoped to the caller.
-        // For a non-admin, a None result means the group is gone OR not theirs —
-        // either way the row is dropped so users only see their own nodes.
-        let group_name = match state.db.find_name_by_id(group_id, &scope).await {
-            Ok(Some(n)) => Some(n),
-            Ok(None) => {
+        let group_entry = if groups_loaded {
+            group_info.get(&group_id).cloned()
+        } else {
+            state
+                .db
+                .find_name_by_id(group_id, &scope)
+                .await
+                .ok()
+                .flatten()
+                .map(|n| (n, 0))
+        };
+        let group_name = match &group_entry {
+            Some((n, _)) => Some(n.clone()),
+            None => {
                 if scope.owner_id().is_some() {
                     // Non-admin: not our group (or gone) → hide this status row.
                     continue;
                 }
-                None
-            }
-            Err(e) => {
-                tracing::warn!("get_node_status: find_name_by_id failed: {}", e);
                 None
             }
         };
@@ -354,8 +365,10 @@ pub async fn get_node_status(
         status["group_id"] = serde_json::json!(group_id);
         status["group_name"] =
             serde_json::json!(group_name.unwrap_or_else(|| format!("Group {}", group_id)));
-        if let Some(order) = sort_orders.get(&group_id) {
-            status["group_sort_order"] = serde_json::json!(order);
+        if let Some((_, order)) = group_entry {
+            if groups_loaded {
+                status["group_sort_order"] = serde_json::json!(order);
+            }
         }
         // Surface the node identity so the frontend can render multiple nodes
         // per group distinctly. Prefer the JSON field the node sent (canonical);
@@ -387,7 +400,7 @@ pub async fn get_node_status(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
             {
-                if let Some(entry) = crate::api::geoip::read_cache(state.db.as_ref(), ip).await {
+                if let Some(entry) = geoip_cache.get(ip) {
                     let cc_key = format!("{}_country_code", ip_key.replace("public_", ""));
                     let cn_key = format!("{}_country_name", ip_key.replace("public_", ""));
                     status[&cc_key] = serde_json::json!(entry.country_code);
@@ -409,6 +422,13 @@ pub async fn get_node_status(
         status["latency_enabled"] = serde_json::json!(!key
             .strip_prefix("node_status:")
             .is_some_and(|node_key| latency_off.contains(node_key)));
+
+        if !user.admin {
+            if let Some(obj) = status.as_object_mut() {
+                obj.remove("tcp_connections");
+                obj.remove("udp_connections");
+            }
+        }
 
         statuses.push(status);
     }
@@ -474,7 +494,20 @@ pub async fn delete_node_status(
     // public_ipv6 only triggers one geoip delete.
     if let Ok(Some(raw)) = state.db.get(&key).await {
         if let Some(ips) = public_ips_from_status_json(&raw) {
+            let sibling_ips: std::collections::HashSet<String> = state
+                .db
+                .scan_prefix("node_status:")
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(k, _)| k != &key)
+                .filter_map(|(_, v)| public_ips_from_status_json(&v))
+                .flatten()
+                .collect();
             for ip in &ips {
+                if sibling_ips.contains(ip) {
+                    continue;
+                }
                 let geoip_key = format!("geoip:{}", ip);
                 match state.db.delete(&geoip_key).await {
                     Ok(n) if n > 0 => {
@@ -1286,6 +1319,47 @@ mod upgrade_result_tests {
         assert_eq!(
             labels_seen_by(&state, user()).await,
             vec![("n1".to_string(), Some("HK-1".to_string()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn host_connection_counts_are_shown_to_admins_only() {
+        let state = state_with_group().await;
+        let status = serde_json::json!({
+            "node_id": "n1",
+            "last_seen": chrono::Utc::now().to_rfc3339(),
+            "connections": 7,
+            "tcp_connections": 48,
+            "udp_connections": 15,
+        });
+        state
+            .db
+            .set("node_status:9:n1", &status.to_string())
+            .await
+            .unwrap();
+
+        let seen_by = |admin: bool| {
+            let state = state.clone();
+            async move {
+                // User 1 owns group 9, so the non-admin still gets the row.
+                let Json(resp) =
+                    get_node_status(AuthUser { user_id: 1, admin }, State(state)).await;
+                let rows = resp.data.unwrap();
+                assert_eq!(rows.len(), 1);
+                rows.into_iter().next().unwrap()
+            }
+        };
+
+        let admin_row = seen_by(true).await;
+        assert_eq!(admin_row["connections"], 7);
+        assert_eq!(admin_row["tcp_connections"], 48);
+        assert_eq!(admin_row["udp_connections"], 15);
+
+        let user_row = seen_by(false).await;
+        assert_eq!(user_row["connections"], 7, "relay count stays visible");
+        assert!(
+            user_row.get("tcp_connections").is_none() && user_row.get("udp_connections").is_none(),
+            "host-level counts must not reach non-admins: {user_row}"
         );
     }
 

@@ -1,7 +1,7 @@
 import { Layout, Menu, Button, Space, Typography, Segmented, Modal, Form, Input, message, Spin, Badge, Tooltip, Drawer, Dropdown } from 'antd';
 import type { MenuProps } from 'antd';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { useState, Suspense } from 'react';
+import { useEffect, useState, Suspense } from 'react';
 import {
   MenuOutlined,
   EllipsisOutlined,
@@ -9,6 +9,7 @@ import {
   DashboardOutlined,
   ApiOutlined,
   CloudServerOutlined,
+  RadarChartOutlined,
   ClusterOutlined,
   UserOutlined,
   LogoutOutlined,
@@ -83,6 +84,7 @@ export default function MainLayout() {
     { key: '/audit-log', label: t('auditLog') },
   ];
   const adminOnlyItems = [
+    { key: '/latency', icon: <RadarChartOutlined />, label: t('networkMonitor') },
     { key: '/groups', icon: <ClusterOutlined />, label: t('deviceGroups') },
     {
       key: 'grp-billing',
@@ -101,12 +103,32 @@ export default function MainLayout() {
     ? [dashboardItem, ...sharedItems, ...adminOnlyItems]
     : sharedItems;
 
-  // Expand whichever group holds the current page. Computed from the path, not
-  // stored, so landing on /site-settings from a bookmark opens 系统设置 too.
-  const openKeys = [
-    billingChildren.some((c) => c.key === location.pathname) ? 'grp-billing' : '',
-    systemChildren.some((c) => c.key === location.pathname) ? 'grp-system' : '',
-  ].filter(Boolean);
+  // Expand whichever group holds the current page. Synced with route changes
+  // while still letting the user manually toggle submenus.
+  const routeGroupKey = billingChildren.some((c) => c.key === location.pathname)
+    ? 'grp-billing'
+    : systemChildren.some((c) => c.key === location.pathname)
+      ? 'grp-system'
+      : '';
+  const [openKeys, setOpenKeys] = useState<string[]>(() => (routeGroupKey ? [routeGroupKey] : []));
+  useEffect(() => {
+    if (routeGroupKey) {
+      setOpenKeys((prev) => (prev.includes(routeGroupKey) ? prev : [...prev, routeGroupKey]));
+    }
+  }, [routeGroupKey]);
+
+  const isLatencyRoute =
+    location.pathname === '/latency'
+    || /^\/groups\/[^/]+\/latency$/.test(location.pathname)
+    || /^\/nodes\/[^/]+\/latency$/.test(location.pathname);
+
+  const selectedMenuKey = isLatencyRoute
+    ? '/latency'
+    : location.pathname === '/node-status' || location.pathname.startsWith('/nodes/')
+      ? '/nodes'
+      : location.pathname.startsWith('/groups/')
+        ? '/groups'
+        : location.pathname;
 
   const logout = () => {
     authLogout();
@@ -124,6 +146,8 @@ export default function MainLayout() {
       message.success(t('passwordChanged'));
       setChangePwOpen(false);
       pwForm.resetFields();
+      authLogout();
+      navigate('/login', { replace: true });
     } catch {
       message.error(t('passwordChangeFailed'));
     } finally {
@@ -132,20 +156,50 @@ export default function MainLayout() {
   };
 
   const brand = site.site_name || t('brand');
+  const brandMark = (size = 24) => (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      style={{ flexShrink: 0 }}
+    >
+      <defs>
+        <linearGradient id="rp-logo-grad" x1="8" y1="5" x2="57" y2="61" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#818CF8" />
+          <stop offset="1" stopColor="#4F46E5" />
+        </linearGradient>
+      </defs>
+      <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#rp-logo-grad)" />
+      <path
+        d="M15 23h27m0 0-7-7m7 7-7 7M49 41H22m0 0 7 7m-7-7 7-7"
+        stroke="#FFFFFF"
+        strokeWidth="6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+
   // The drawer and the sider keep an operator's long site name inside their
-  // 56px: a margin each side, at most two lines, then an ellipsis (full name
+  // 52px: a margin each side, at most two lines, then an ellipsis (full name
   // on hover). The collapsed sider is 80px, narrower than RelayPanel itself
   // at 17px, so there the name drops to 13px.
   const brandBlock = (collapsed = false) => (
     <div title={brand} style={{
       height: 'var(--rp-header-height)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: collapsed ? '0 4px' : '0 16px',
-      color: '#fff', fontSize: collapsed ? 13 : 17, fontWeight: 600, letterSpacing: collapsed ? 0 : 0.5,
+      display: 'flex', alignItems: 'center', justifyContent: collapsed ? 'center' : 'flex-start',
+      gap: collapsed ? 0 : 10,
+      padding: collapsed ? '0 4px' : '0 18px',
+      borderBottom: '1px solid var(--rp-sidebar-border, var(--rp-border))',
+      marginBottom: 6,
+      color: '#09090b', fontSize: collapsed ? 13 : 17, fontWeight: 600, letterSpacing: collapsed ? 0 : -0.2,
     }}>
+      {!collapsed && brandMark(24)}
       <span style={{
         display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2,
-        overflow: 'hidden', overflowWrap: 'anywhere', textAlign: 'center', lineHeight: 1.3,
+        overflow: 'hidden', overflowWrap: 'anywhere', textAlign: collapsed ? 'center' : 'left', lineHeight: 1.3,
       }}>
         {brand}
       </span>
@@ -154,10 +208,11 @@ export default function MainLayout() {
   // One menu for both homes: the desktop sider and the phone drawer.
   const menu = (
     <Menu
-      theme="dark"
+      theme="light"
       mode="inline"
-      selectedKeys={[location.pathname]}
-      defaultOpenKeys={openKeys}
+      selectedKeys={[selectedMenuKey]}
+      openKeys={siderCollapsed && !isMobile ? undefined : openKeys}
+      onOpenChange={(keys) => setOpenKeys(keys as string[])}
       items={menuItems}
       // Parent entries carry a `grp-` key and no route — clicking one only
       // expands it, so navigating on them would 404.
@@ -166,7 +221,7 @@ export default function MainLayout() {
         navigate(key);
         setMenuOpen(false);
       }}
-      style={{ borderRight: 0 }}
+      style={{ borderRight: 0, background: 'transparent' }}
     />
   );
 
@@ -189,6 +244,41 @@ export default function MainLayout() {
     else if (key === 'logout') logout();
   };
 
+  const userMenuItems: MenuProps['items'] = [
+    { key: 'who', label: `${user?.username ?? ''} · ${isAdmin ? t('admin') : t('user')}`, disabled: true },
+    { type: 'divider' },
+    { key: 'account', icon: <UserOutlined />, label: t('personalCenter') },
+    { key: 'password', icon: <LockOutlined />, label: t('changePassword') },
+    { type: 'divider' },
+    { key: 'logout', icon: <LogoutOutlined />, label: t('logout'), danger: true },
+  ];
+  const onUserMenu: MenuProps['onClick'] = ({ key }) => {
+    if (key === 'account') navigate('/account');
+    else if (key === 'password') setChangePwOpen(true);
+    else if (key === 'logout') logout();
+  };
+  const userInitial = (user?.username?.trim()?.[0] || 'U').toUpperCase();
+
+  const flatNavLabels: Record<string, string> = {
+    '/': t('dashboard'),
+    '/account': t('personalCenter'),
+    '/shop': t('shop'),
+    '/rules': t('myRules'),
+    '/nodes': t('availableNodes'),
+    '/latency': t('networkMonitor'),
+    '/groups': t('deviceGroups'),
+    '/users': t('users'),
+    '/plans': t('planManagement'),
+    '/redeem-codes': t('redeemCodes'),
+    '/site-settings': t('siteSettings'),
+    '/settings': t('basicSettings'),
+    '/notify-settings': t('notifySettings'),
+    '/announcement-admin': t('announcementAdmin'),
+    '/audit-log': t('auditLog'),
+    '/announcements': t('announcements'),
+  };
+  const currentSectionLabel = flatNavLabels[selectedMenuKey] || '';
+
   return (
     <Layout style={{ minHeight: '100vh' }}>
       {isMobile ? (
@@ -206,12 +296,10 @@ export default function MainLayout() {
       ) : (
         <Sider
           collapsible
+          collapsed={siderCollapsed}
           breakpoint="lg"
-          width={220}
+          width={224}
           onCollapse={(collapsed) => setSiderCollapsed(collapsed)}
-          // v1.2.14: the sider stays put while the page scrolls (a long node
-          // list used to carry the menu off screen). A menu taller than the
-          // window scrolls inside it.
           style={{
             background: 'var(--rp-sidebar-bg)',
             position: 'sticky', top: 0, height: '100vh', overflow: 'auto',
@@ -223,27 +311,22 @@ export default function MainLayout() {
       )}
       <Layout>
         <Header style={{
-          // v1.2.14: the header bar stays at the top while the page scrolls.
-          // Above antd's fixed table columns (z-index 15), which would
-          // otherwise scroll over it; below its popups and drawers (1000+).
           position: 'sticky', top: 0, zIndex: 100,
-          background: '#fff', height: 'var(--rp-header-height)',
+          background: 'rgba(255, 255, 255, 0.88)',
+          backdropFilter: 'blur(12px)',
+          WebkitBackdropFilter: 'blur(12px)',
+          height: 'var(--rp-header-height)',
           padding: isMobile ? '0 8px 0 4px' : '0 24px', lineHeight: 'var(--rp-header-height)',
-          display: 'flex', justifyContent: isMobile ? 'space-between' : 'flex-end', alignItems: 'center',
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           borderBottom: '1px solid var(--rp-border)',
         }}>
           {isMobile ? (
             <>
-              {/* The site name is the operator's: a long one stays on one line
-                  and ends in an ellipsis (full name on tap) — wrapping, each
-                  line took the header's 56px line height and burst the bar. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '1 1 auto', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 auto', minWidth: 0 }}>
                 <Button type="text" icon={<MenuOutlined />} aria-label={t('openMenu')} onClick={() => setMenuOpen(true)} style={{ flexShrink: 0 }} />
                 <Text strong ellipsis={{ tooltip: brand }} style={{ fontSize: 16, minWidth: 0 }}>{brand}</Text>
               </div>
               <Space size={4} style={{ flexShrink: 0 }}>
-                {/* Icon-only here: a phone header cannot fit the labelled
-                    button. The dot still says there is something new. */}
                 <Badge dot={unread} offset={[-6, 6]}>
                   <Button type="text" icon={<NotificationOutlined />} aria-label={t('announcements')} onClick={() => navigate('/announcements')} />
                 </Badge>
@@ -253,60 +336,63 @@ export default function MainLayout() {
               </Space>
             </>
           ) : (
-          <Space size="middle">
-            {/* v1.2.4: announcements live here rather than in the sidebar.
-                The banner already carries the current notice, so a menu row
-                would only be a route to the archive — a low-frequency
-                destination sitting beside pages people use daily. A bell also
-                does what a menu row cannot: say that something is new.
-
-                Labelled, not bare: every other control in this header is icon
-                + text, so an icon alone read as decoration and people did not
-                find it. The Tooltip is gone with it — a tooltip that repeats
-                the visible label is noise. */}
-            <Badge dot={unread} offset={[-4, 2]}>
-              <Button
-                type="text"
-                size="small"
-                icon={<NotificationOutlined />}
-                onClick={() => navigate('/announcements')}
-              >
-                {t('announcements')}
-              </Button>
-            </Badge>
-            <Segmented
-              size="small"
-              value={lang}
-              onChange={(v) => setLang(v as 'zh-CN' | 'en-US')}
-              options={[
-                { value: 'zh-CN', label: t('langZhCN') },
-                { value: 'en-US', label: t('langEnUS') },
-              ]}
-            />
-            <Text type="secondary" style={{ fontSize: 13 }}>
-              {isAdmin ? t('admin') : t('user')}
-            </Text>
-            <Button type="text" size="small" icon={<LockOutlined />} onClick={() => setChangePwOpen(true)}>
-              {t('changePassword')}
-            </Button>
-            {/* Icon-only by request, unlike the labelled controls beside it, so
-                the tooltip and aria-label carry the name. The login page already
-                links the same repository to everyone. */}
-            <Tooltip title="GitHub">
-              <Button
-                type="text"
-                size="small"
-                icon={<GithubOutlined />}
-                href="https://github.com/MoeShinX/relay-panel"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="GitHub"
-              />
-            </Tooltip>
-            <Button type="text" size="small" icon={<LogoutOutlined />} onClick={logout}>
-              {t('logout')}
-            </Button>
-          </Space>
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                {currentSectionLabel && (
+                  <Text style={{ fontSize: 13, color: 'var(--rp-text-secondary)', fontWeight: 500 }}>
+                    {currentSectionLabel}
+                  </Text>
+                )}
+              </div>
+              <Space size={12}>
+                <Badge dot={unread} offset={[-4, 2]}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<NotificationOutlined />}
+                    onClick={() => navigate('/announcements')}
+                  >
+                    {t('announcements')}
+                  </Button>
+                </Badge>
+                <Segmented
+                  size="small"
+                  value={lang}
+                  onChange={(v) => setLang(v as 'zh-CN' | 'en-US')}
+                  options={[
+                    { value: 'zh-CN', label: t('langZhCN') },
+                    { value: 'en-US', label: t('langEnUS') },
+                  ]}
+                />
+                <Tooltip title="GitHub">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<GithubOutlined />}
+                    href="https://github.com/MoeShinX/relay-panel"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="GitHub"
+                  />
+                </Tooltip>
+                <Dropdown menu={{ items: userMenuItems, onClick: onUserMenu }} trigger={['click']} placement="bottomRight">
+                  <button type="button" className="rp-user-pill">
+                    <span className="rp-user-avatar">{userInitial}</span>
+                    <span>{user?.username || (isAdmin ? t('admin') : t('user'))}</span>
+                    <span style={{
+                      fontSize: 11,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: '#f4f4f5',
+                      color: '#52525b',
+                      border: '1px solid #e4e4e7',
+                    }}>
+                      {isAdmin ? t('admin') : t('user')}
+                    </span>
+                  </button>
+                </Dropdown>
+              </Space>
+            </>
           )}
         </Header>
         <Content style={{ margin: 'var(--rp-content-padding)', background: 'var(--rp-bg)' }}>
@@ -314,7 +400,9 @@ export default function MainLayout() {
               navigation to their chunk, showing a centered spinner instead of a
               blank pane. */}
           <Suspense fallback={<div style={{ textAlign: 'center', padding: 48 }}><Spin /></div>}>
-            <Outlet />
+            <div className="rp-main-inner">
+              <Outlet />
+            </div>
           </Suspense>
         </Content>
       </Layout>

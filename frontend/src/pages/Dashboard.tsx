@@ -1,4 +1,4 @@
-import { Card, Col, Row, Statistic, Table, Tag, Typography, Alert, Modal, Button, Space, Tooltip } from 'antd';
+import { Card, Col, Row, Table, Tag, Typography, Alert, Modal, Button, Space, Tooltip } from 'antd';
 import {
   ClusterOutlined, ApiOutlined, UserOutlined, DashboardOutlined, ReloadOutlined,
   ArrowUpOutlined, ArrowDownOutlined,
@@ -9,6 +9,7 @@ import api from '../api/client';
 import type { ApiEnvelope, User, ForwardRule, DeviceGroup, NodeStatus } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { aggregateNodesByGroup } from '../components/nodes/aggregate';
+import { connectionsTooltip } from '../components/nodes/shared';
 import TrafficChart from '../components/TrafficChart';
 import NodeMetricsChart from '../components/NodeMetricsChart';
 import { formatBps, formatBytes } from '../utils/format';
@@ -34,13 +35,16 @@ interface VersionInfo {
 }
 
 const IGNORED_KEY = 'relaypanel_ignored_version';
-// The "Update Now" button points here. README.md is the user-facing entry
-// doc with the one-line install + a dedicated upgrade section, so it's a better
-// landing page than the (more ops-focused) docs/DEPLOYMENT.md.
-const DEPLOY_DOC_URL = 'https://github.com/MoeShinX/relay-panel/blob/main/README.md#-更新';
+// The "Update Now" button points here. README.md (English default) /
+// README.zh-CN.md are the user-facing entry docs with the one-line install and
+// a dedicated updating section, so they make a better landing page than the
+// (more ops-focused) docs/DEPLOYMENT.md.
+const DEPLOY_DOC_URL_EN = 'https://github.com/MoeShinX/relay-panel/blob/main/README.md#updating';
+const DEPLOY_DOC_URL_ZH = 'https://github.com/MoeShinX/relay-panel/blob/main/README.zh-CN.md#更新升级';
 
 export default function Dashboard() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const deployDocUrl = lang === 'zh-CN' ? DEPLOY_DOC_URL_ZH : DEPLOY_DOC_URL_EN;
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const tableScroll = useTableScroll();
@@ -48,6 +52,11 @@ export default function Dashboard() {
   // v1.2.0: kept whole (not just the count) for the traffic chart's drill-down.
   const [ruleList, setRuleList] = useState<ForwardRule[]>([]);
   const [nodes, setNodes] = useState<NodeStatus[]>([]);
+  // v1.3.3: when the last successful /nodes read happened, and whether the most
+  // recent one failed. The summary line must keep showing the older figures and
+  // THEIR time — never stamp old data with a fresh "just updated".
+  const [nodesUpdatedAt, setNodesUpdatedAt] = useState<Date | null>(null);
+  const [nodesStale, setNodesStale] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
   const [versionRefreshing, setVersionRefreshing] = useState(false);
@@ -83,8 +92,19 @@ export default function Dashboard() {
 
     try {
       const nodeStatus = await api.get<unknown, ApiEnvelope<NodeStatus[]>>('/nodes');
-      setNodes(nodeStatus.data || []);
-    } catch { /* ignore */ }
+      // v1.3.3: a failed read must not look like a fresh one. `code !== 0` is
+      // the backend's way of reporting a DB failure inside a 200, so it counts
+      // as a failure too: keep the previous rows and their timestamp.
+      if (nodeStatus.code !== 0 || !Array.isArray(nodeStatus.data)) {
+        setNodesStale(true);
+        return;
+      }
+      setNodes(nodeStatus.data);
+      setNodesUpdatedAt(new Date());
+      setNodesStale(false);
+    } catch {
+      setNodesStale(true);
+    }
   };
 
   const checkVersion = async (forceRefresh = false) => {
@@ -129,16 +149,49 @@ export default function Dashboard() {
   useEffect(() => {
     load();
     checkVersion();
-    const ti = setInterval(load, 10000);
-    const tv = setInterval(checkVersion, 1800000); // 30 min
-    return () => { clearInterval(ti); clearInterval(tv); };
+    const ti = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10000);
+    const tv = setInterval(() => {
+      if (!document.hidden) void checkVersion();
+    }, 1800000); // 30 min
+    const onVis = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(ti);
+      clearInterval(tv);
+      document.removeEventListener('visibilitychange', onVis);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const chartRules = useMemo(
+    () => ruleList.map((r) => ({ id: r.id, name: r.name })),
+    [ruleList],
+  );
+  const fmtVer = (v?: string) => (!v ? '' : v.startsWith('v') ? v : `v${v}`);
 
   // v0.4.17: collapse raw /nodes rows into one summary per group. The whole
   //  row is clickable → /nodes for per-node detail (kept there to avoid
   //  duplicating the node-status page on the dashboard).
   const groups = useMemo(() => aggregateNodesByGroup(nodes), [nodes]);
+  // v1.3.3: the fleet's online/offline count for the summary above the KPI
+  // cards. Placeholder rows (a group with no node reporting) carry no node_id
+  // and are not machines; counting them would say "1 offline" forever on a
+  // freshly created group.
+  const fleet = useMemo(() => {
+    const real = nodes.filter((n) => n.node_id);
+    const online = real.filter((n) => n.online).length;
+    return { online, total: real.length, offline: real.length - online };
+  }, [nodes]);
+  // The summary's clock: HH:MM in the operator's own timezone, because the page
+  // is read next to a wall clock, not to a UTC log.
+  const updatedLabel = useMemo(() => {
+    if (!nodesUpdatedAt) return '';
+    return `${String(nodesUpdatedAt.getHours()).padStart(2, '0')}:${String(nodesUpdatedAt.getMinutes()).padStart(2, '0')}`;
+  }, [nodesUpdatedAt]);
   // v1.2.12: enabled / total rules per inbound group. Every node of a group
   // runs that group's rules, so this is also each machine's count when a
   // machine has its own group — and how a new machine is checked against the
@@ -172,15 +225,20 @@ export default function Dashboard() {
       ),
     },
     {
-      title: t('status'), key: 'status', width: 100,
+      title: t('status'), key: 'status', width: 110,
       render: (_: unknown, r: ReturnType<typeof aggregateNodesByGroup>[number]) => (
-        <Tag color={statusColor(r.status)}>{statusLabel(r.status)}</Tag>
+        <Tag color={statusColor(r.status)}>
+          <span className={`rp-status-dot is-${r.status === 'online' ? 'online' : r.status === 'partial' ? 'partial' : 'offline'}`} />
+          {statusLabel(r.status)}
+        </Tag>
       ),
     },
     {
       title: t('groupNodes'), key: 'nodes', width: 90,
       render: (_: unknown, r: ReturnType<typeof aggregateNodesByGroup>[number]) => (
-        <span className="rp-mono">{r.online_nodes}/{r.total_nodes}</span>
+        <Tag color={r.online_nodes > 0 ? 'green' : undefined} style={{ marginInlineEnd: 0 }}>
+          <span className="rp-mono">{r.online_nodes}/{r.total_nodes}</span>
+        </Tag>
       ),
     },
     {
@@ -189,39 +247,35 @@ export default function Dashboard() {
         const c = rulesByGroup.get(r.group_id) ?? { enabled: 0, total: 0 };
         return (
           <Tooltip title={t('groupRulesHint')}>
-            <span className="rp-mono">{c.enabled}/{c.total}</span>
+            <span className={`rp-count-pill${c.total === 0 ? ' is-zero' : ''}`}>{c.enabled}/{c.total}</span>
           </Tooltip>
         );
       },
     },
     {
       title: t('connections'), dataIndex: 'connections', key: 'connections', width: 90,
-      render: (v: number) => <span className="rp-mono">{v}</span>,
+      render: (v: number, r: ReturnType<typeof aggregateNodesByGroup>[number]) => (
+        <Tooltip title={connectionsTooltip({ connections: r.connections, tcp_connections: r.tcp_connections, udp_connections: r.udp_connections }, t)}>
+          <span className={`rp-count-pill${!v ? ' is-zero' : ''}`}>{v}</span>
+        </Tooltip>
+      ),
     },
     {
-      title: t('groupRate'), key: 'rate', width: 180,
+      title: t('groupRate'), key: 'rate', width: 196,
       render: (_: unknown, r: ReturnType<typeof aggregateNodesByGroup>[number]) => (
-        <span className="rp-mono" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            <ArrowUpOutlined /> {formatBps(r.upload_bps)}
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            <ArrowDownOutlined /> {formatBps(r.download_bps)}
-          </Text>
+        <span className="rp-mono" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 10 }}>
+          <span className="rp-rate-up"><ArrowUpOutlined /> {formatBps(r.upload_bps)}</span>
+          <span className="rp-rate-down"><ArrowDownOutlined /> {formatBps(r.download_bps)}</span>
         </span>
       ),
     },
     {
-      title: t('groupTraffic'), key: 'traffic', width: 200,
+      title: t('groupTraffic'), key: 'traffic', width: 210,
       render: (_: unknown, r: ReturnType<typeof aggregateNodesByGroup>[number]) => (
         <Tooltip title={t('groupTrafficHint')}>
-          <span className="rp-mono" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              <ArrowUpOutlined /> {formatBytes(r.upload_bytes)}
-            </Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              <ArrowDownOutlined /> {formatBytes(r.download_bytes)}
-            </Text>
+          <span className="rp-mono" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 10 }}>
+            <span className="rp-rate-up"><ArrowUpOutlined /> {formatBytes(r.upload_bytes)}</span>
+            <span className="rp-rate-down"><ArrowDownOutlined /> {formatBytes(r.download_bytes)}</span>
           </span>
         </Tooltip>
       ),
@@ -277,33 +331,30 @@ export default function Dashboard() {
               <PanelUpdateButton
                 currentVersion={versionInfo?.current_version || ''}
                 targetVersion={versionInfo?.latest_version || ''}
-                manualUrl={DEPLOY_DOC_URL}
+                manualUrl={deployDocUrl}
               />
             </Space>
           }
         />
       )}
-      {!versionInfo?.check_failed && !showUpdateBanner && versionInfo && (
-        <Alert
-          type="success"
-          showIcon
-          style={{ marginBottom: 16 }}
-          title={`${t('currentVersion')}: v${versionInfo.current_version} · ${t('upToDate')}`}
-        />
-      )}
-
       <div className="rp-page-header">
         <h2 className="rp-page-title">
           <DashboardOutlined /> {t('dashboard')}
           {versionInfo && (
-            <Space size="middle" style={{ marginLeft: 16, fontSize: 13, fontWeight: 'normal' }}>
-              <Text type="secondary">
-                {t('currentVersion')}: <span className="rp-mono">v{versionInfo.current_version}</span>
-              </Text>
+            <Space size={8} wrap style={{ fontSize: 13, fontWeight: 'normal' }}>
+              <Tag style={{ marginInlineEnd: 0 }}>
+                <span className="rp-mono">{fmtVer(versionInfo.current_version)}</span>
+              </Tag>
+              {!versionInfo.check_failed && !showUpdateBanner && !versionInfo.has_update && (
+                <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                  <span className="rp-status-dot is-online" />
+                  {t('upToDate')}
+                </Tag>
+              )}
               {versionInfo.has_update && (
-                <Text type="warning">
-                  {t('latestVersion')}: <span className="rp-mono">{versionInfo.latest_version}</span>
-                </Text>
+                <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                  {t('latestVersion')}: <span className="rp-mono">{fmtVer(versionInfo.latest_version)}</span>
+                </Tag>
               )}
             </Space>
           )}
@@ -318,20 +369,81 @@ export default function Dashboard() {
           </Button>
         </Tooltip>
       </div>
-      <Row gutter={isMobile ? 8 : 16} style={{ marginBottom: 20 }}>
-        <Col span={8}>
-          <Card className="rp-stat-card"><Statistic title={t('users')} value={stats.users} prefix={<UserOutlined style={{ color: 'var(--rp-primary)' }} />} /></Card>
+      {/* v1.3.3: a one-line fleet summary above the KPI cards — how many
+          machines are up, how many are not, and how old the reading is. An
+          admin who lands here after a notification should not have to open the
+          node board to find out. */}
+      {fleet.total > 0 && updatedLabel && (
+        <div className="rp-fleet-summary" data-testid="fleet-summary" data-stale={nodesStale ? '1' : undefined}>
+          <span className="rp-fleet-summary-online" data-testid="fleet-online">
+            {t('onlineNodesOfTotal').replace('{online}', String(fleet.online)).replace('{total}', String(fleet.total))}
+          </span>
+          {fleet.offline > 0 && (
+            <>
+              <span className="rp-fleet-summary-sep" aria-hidden="true">·</span>
+              <button
+                type="button"
+                className="rp-fleet-summary-offline"
+                data-testid="fleet-offline"
+                onClick={() => navigate('/nodes?status=offline')}
+              >
+                {t('nodeStatusSummaryOffline').replace('{n}', String(fleet.offline))}
+              </button>
+            </>
+          )}
+          <span className="rp-fleet-summary-sep" aria-hidden="true">·</span>
+          <span className="rp-fleet-summary-time" data-testid="fleet-updated" title={nodesStale ? t('loadFailed') : undefined}>
+            {(nodesStale
+              ? t('nodeStatusSummaryStale')
+              : t('nodeStatusSummaryUpdated')
+            ).replace('{time}', updatedLabel)}
+          </span>
+        </div>
+      )}
+      <Row gutter={isMobile ? [8, 8] : [16, 16]} style={{ marginBottom: 20 }}>
+        <Col xs={24} sm={8}>
+          <Card className="rp-kpi-card" styles={{ body: { padding: '20px 22px' } }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 13, color: 'var(--rp-text-secondary)', marginBottom: 6 }}>{t('users')}</div>
+                <div className="rp-mono" style={{ fontSize: 30, fontWeight: 600, color: 'var(--rp-text)', lineHeight: 1.15 }}>{stats.users}</div>
+              </div>
+              <span className="rp-icon-tile" style={{ background: '#f6f5fd', color: '#6c5dd8' }}>
+                <UserOutlined />
+              </span>
+            </div>
+          </Card>
         </Col>
-        <Col span={8}>
-          <Card className="rp-stat-card"><Statistic title={t('forwardRules')} value={stats.rules} prefix={<ApiOutlined style={{ color: 'var(--rp-primary)' }} />} /></Card>
+        <Col xs={24} sm={8}>
+          <Card className="rp-kpi-card" styles={{ body: { padding: '20px 22px' } }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 13, color: 'var(--rp-text-secondary)', marginBottom: 6 }}>{t('forwardRules')}</div>
+                <div className="rp-mono" style={{ fontSize: 30, fontWeight: 600, color: 'var(--rp-text)', lineHeight: 1.15 }}>{stats.rules}</div>
+              </div>
+              <span className="rp-icon-tile" style={{ background: '#f0f9ff', color: '#0284c7' }}>
+                <ApiOutlined />
+              </span>
+            </div>
+          </Card>
         </Col>
-        <Col span={8}>
-          <Card className="rp-stat-card"><Statistic title={t('deviceGroups')} value={stats.groups} prefix={<ClusterOutlined style={{ color: 'var(--rp-primary)' }} />} /></Card>
+        <Col xs={24} sm={8}>
+          <Card className="rp-kpi-card" styles={{ body: { padding: '20px 22px' } }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 13, color: 'var(--rp-text-secondary)', marginBottom: 6 }}>{t('deviceGroups')}</div>
+                <div className="rp-mono" style={{ fontSize: 30, fontWeight: 600, color: 'var(--rp-text)', lineHeight: 1.15 }}>{stats.groups}</div>
+              </div>
+              <span className="rp-icon-tile" style={{ background: '#ecfdf5', color: '#059669' }}>
+                <ClusterOutlined />
+              </span>
+            </div>
+          </Card>
         </Col>
       </Row>
 
       {/* v1.2.0: fleet-wide traffic trend, with per-rule drill-down. */}
-      <TrafficChart rules={ruleList.map(r => ({ id: r.id, name: r.name }))} />
+      <TrafficChart rules={chartRules} />
 
       {/* v1.2.4: node CPU / memory / connections, directly below the traffic
           chart — the two answer "how much" and "was the box coping", which is
@@ -359,12 +471,12 @@ export default function Dashboard() {
         open={showChangelog}
         onCancel={() => setShowChangelog(false)}
         footer={[
-          <Button key="github" href={versionInfo?.release_url} target="_blank">{t('openReleasePage')}</Button>,
+          <Button key="github" href={versionInfo?.release_url} target="_blank" rel="noopener noreferrer">{t('openReleasePage')}</Button>,
           <Button key="close" type="primary" onClick={() => setShowChangelog(false)}>{t('cancel')}</Button>,
         ]}
       >
         <Text type="secondary" style={{ fontSize: 12 }}>
-          {t('currentVersion')}: {versionInfo?.current_version} · {versionInfo?.published_at}
+          {t('currentVersion')}: {fmtVer(versionInfo?.current_version)} · {versionInfo?.published_at}
         </Text>
         <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13, marginTop: 12 }}>
           {versionInfo?.release_notes || 'No release notes.'}

@@ -9,6 +9,8 @@ vi.mock('../api/client', () => ({
 }));
 const { mockUseAuth } = vi.hoisted(() => ({ mockUseAuth: vi.fn() }));
 vi.mock('../auth/useAuth', () => ({ useAuth: mockUseAuth }));
+const { mockCopyText } = vi.hoisted(() => ({ mockCopyText: vi.fn() }));
+vi.mock('../utils/clipboard', () => ({ copyText: mockCopyText }));
 
 import Rules from './Rules';
 
@@ -466,6 +468,33 @@ describe('listen IP column', () => {
     expect(await screen.findByText('2001:db8::1')).toBeInTheDocument();
     expect(screen.getByText('1.2.3.4')).toBeInTheDocument();
   });
+
+  it('copies address:port with the copy button, an IPv6 address in brackets', async () => {
+    mockCopyText.mockReset();
+    mockCopyText.mockResolvedValue(true);
+    routes({
+      rules: ok([
+        rule({ listen_port: 10001, device_group_in: 7 }),
+        rule({ id: 2, name: 'v6', listen_port: 20002, device_group_in: 8 }),
+      ]),
+      groups: ok([
+        group({ connect_host: '203.0.113.11,198.51.100.2' }),
+        group({ id: 8, name: 'six', connect_host: '2001:db8:abcd:1234:5678:9abc:def0:1234' }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('v6');
+    const buttons = screen.getAllByRole('button', { name: /copyConnectAddress/ });
+    expect(buttons).toHaveLength(2);
+    await user.click(buttons[0]);
+    await waitFor(() => expect(mockCopyText).toHaveBeenCalledTimes(1));
+    // Several connect addresses: the first one, the one the cell shows.
+    expect(mockCopyText.mock.calls[0][0]).toBe('203.0.113.11:10001');
+    await user.click(buttons[1]);
+    await waitFor(() => expect(mockCopyText).toHaveBeenCalledTimes(2));
+    expect(mockCopyText.mock.calls[1][0]).toBe('[2001:db8:abcd:1234:5678:9abc:def0:1234]:20002');
+  });
 });
 
 describe('batch move to another group', () => {
@@ -588,5 +617,81 @@ describe('PROXY protocol', () => {
     await openEdit('hk-web');
     expect(screen.getByRole('switch', { name: 'ppAccept' })).toBeDisabled();
     expect(screen.getByText('ppUdpUnsupported')).toBeInTheDocument();
+  });
+});
+
+describe('batch create rules', () => {
+  it('creates multiple named rules with auto and explicit listen ports', async () => {
+    mockPost.mockReset();
+    mockPost
+      .mockResolvedValueOnce(ok(null))
+      .mockResolvedValueOnce({ code: 409, message: 'port busy', data: null });
+    routes({ rules: ok([]), groups: ok([group({ id: 7, name: 'hk-in' })]) });
+
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: /batchCreateRules/ })).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /batchCreateRules/ }));
+
+    const box = await screen.findByLabelText('batchCreateRulesLabel');
+    await user.click(box);
+    await user.paste('HK-1 198.51.100.1:443\nJP-1 example.com:8443 20001');
+    await user.click(screen.getByRole('button', { name: 'create' }));
+
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+    expect(mockPost).toHaveBeenNthCalledWith(1, '/rules', expect.objectContaining({
+      name: 'HK-1',
+      listen_port: null,
+      protocol: 'tcp_udp',
+      device_group_in: 7,
+      target_addr: '198.51.100.1',
+      target_port: 443,
+      targets: [{ host: '198.51.100.1', port: 443, enabled: true }],
+    }));
+    expect(mockPost).toHaveBeenNthCalledWith(2, '/rules', expect.objectContaining({
+      name: 'JP-1',
+      listen_port: 20001,
+      protocol: 'tcp_udp',
+      device_group_in: 7,
+      target_addr: 'example.com',
+      target_port: 8443,
+      targets: [{ host: 'example.com', port: 8443, enabled: true }],
+    }));
+    expect(await screen.findByText(/port busy/)).toBeInTheDocument();
+  });
+
+  it('refuses to submit when any line is malformed', async () => {
+    mockPost.mockReset();
+    routes({ rules: ok([]), groups: ok([group({ id: 7, name: 'hk-in' })]) });
+
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: /batchCreateRules/ })).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /batchCreateRules/ }));
+
+    const box = await screen.findByLabelText('batchCreateRulesLabel');
+    await user.click(box);
+    await user.paste('HK-1 198.51.100.1:443\ninvalid-line');
+    await user.click(screen.getByRole('button', { name: 'create' }));
+
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('uses the localized network error label when a batch request throws', async () => {
+    mockPost.mockReset();
+    mockPost.mockRejectedValueOnce(new Error('offline'));
+    routes({ rules: ok([]), groups: ok([group({ id: 7, name: 'hk-in' })]) });
+
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: /batchCreateRules/ })).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /batchCreateRules/ }));
+
+    const box = await screen.findByLabelText('batchCreateRulesLabel');
+    await user.click(box);
+    await user.paste('HK-1 198.51.100.1:443');
+    await user.click(screen.getByRole('button', { name: 'create' }));
+
+    expect(await screen.findByText(/HK-1: batchCreateRulesNetworkError/)).toBeInTheDocument();
   });
 });

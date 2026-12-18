@@ -1,5 +1,5 @@
 import { Table, Button, Modal, Drawer, Form, Input, InputNumber, Select, Space, message, Popconfirm, Typography, Tag, Tooltip, Alert, Switch } from 'antd';
-import { PlusOutlined, ReloadOutlined, CopyOutlined, EditOutlined, ClusterOutlined, CodeOutlined, ApiOutlined, SafetyCertificateOutlined, LineChartOutlined, DeleteOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined, CopyOutlined, EditOutlined, ClusterOutlined, CodeOutlined, ApiOutlined, SafetyCertificateOutlined, LineChartOutlined, DeleteOutlined, ClearOutlined } from '@ant-design/icons';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import api from '../api/client';
 import type { ApiEnvelope, DeviceGroup, LatencyGroupCount, User, NodeStatus } from '../api/types';
@@ -57,6 +57,8 @@ export default function Groups() {
   const [latencyCounts, setLatencyCounts] = useState<Map<number, number>>(new Map());
   // The nodes whose latency switch has a request in flight (`group:node`).
   const [latencyBusy, setLatencyBusy] = useState<Set<string>>(new Set());
+  // The nodes whose latency history clear has a request in flight (`group:node`).
+  const [clearHistoryBusy, setClearHistoryBusy] = useState<Set<string>>(new Set());
   // See load(): a failed read must not be shown as an empty group list.
   const [loadFailed, setLoadFailed] = useState(false);
   const [createForm] = Form.useForm();
@@ -77,37 +79,41 @@ export default function Groups() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const g = await api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups');
-      // `code: 500` arrives inside a 200 response with `data: null`, so without
-      // this check a database outage renders as "no groups" — and from here an
-      // operator would go create duplicates of groups that still exist.
-      if (g.code !== 0) {
-        setLoadFailed(true);
-      } else {
-        setLoadFailed(false);
-        setGroups(g.data || []);
-      }
       if (isAdmin) {
-        try {
-          const u = await api.get<unknown, ApiEnvelope<User[]>>('/admin/users');
-          setUsers(u.data || []);
-        } catch { setUsers([]); }
-        // v1.0.4: fetch node status for expandable node lists.
-        try {
-          const n = await api.get<unknown, ApiEnvelope<NodeStatus[]>>('/nodes');
-          setNodes(n.data || []);
-        } catch { setNodes([]); }
-        // v1.2.21: which groups have latency targets, for the button's count.
-        try {
-          const l = await api.get<unknown, ApiEnvelope<LatencyGroupCount[]>>('/admin/latency/groups');
-          setLatencyCounts(new Map(l.code === 0 ? (l.data || []).map((c) => [c.group_id, c.targets]) : []));
-        } catch { setLatencyCounts(new Map()); }
+        const [gRes, uRes, nRes, lRes] = await Promise.allSettled([
+          api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups'),
+          api.get<unknown, ApiEnvelope<User[]>>('/admin/users'),
+          api.get<unknown, ApiEnvelope<NodeStatus[]>>('/nodes'),
+          api.get<unknown, ApiEnvelope<LatencyGroupCount[]>>('/admin/latency/groups'),
+        ]);
+        if (gRes.status === 'fulfilled' && gRes.value.code === 0) {
+          setLoadFailed(false);
+          setGroups(gRes.value.data || []);
+        } else {
+          setLoadFailed(true);
+        }
+        setUsers(uRes.status === 'fulfilled' && uRes.value.code === 0 ? (uRes.value.data || []) : []);
+        setNodes(nRes.status === 'fulfilled' && nRes.value.code === 0 ? (nRes.value.data || []) : []);
+        setLatencyCounts(
+          new Map(
+            lRes.status === 'fulfilled' && lRes.value.code === 0
+              ? (lRes.value.data || []).map((c) => [c.group_id, c.targets])
+              : [],
+          ),
+        );
       } else {
+        const [gRes, nRes] = await Promise.allSettled([
+          api.get<unknown, ApiEnvelope<DeviceGroup[]>>('/groups'),
+          api.get<unknown, ApiEnvelope<NodeStatus[]>>('/nodes/shared'),
+        ]);
+        if (gRes.status === 'fulfilled' && gRes.value.code === 0) {
+          setLoadFailed(false);
+          setGroups(gRes.value.data || []);
+        } else {
+          setLoadFailed(true);
+        }
         setUsers([]);
-        try {
-          const n = await api.get<unknown, ApiEnvelope<NodeStatus[]>>('/nodes/shared');
-          setNodes(n.data || []);
-        } catch { setNodes([]); }
+        setNodes(nRes.status === 'fulfilled' && nRes.value.code === 0 ? (nRes.value.data || []) : []);
       }
     } catch {
       setLoadFailed(true);
@@ -338,7 +344,7 @@ export default function Groups() {
     { title: t('id'), dataIndex: 'id', key: 'id', width: 60 },
     // A floor on the width: with the table's other columns the name was squeezed
     // to a few characters and wrapped one character per line.
-    { title: t('name'), dataIndex: 'name', key: 'name', width: 160, ellipsis: { showTitle: true } },
+    { title: t('name'), dataIndex: 'name', key: 'name', width: 160, ellipsis: { showTitle: true }, render: (v: string) => <Text strong>{v}</Text> },
     {
       title: t('type'), dataIndex: 'group_type', key: 'group_type',
       render: (gt: string) => <Tag color={typeColor(gt)}>{typeLabel(gt)}</Tag>,
@@ -348,7 +354,12 @@ export default function Groups() {
       render: (_: unknown, g: DeviceGroup) => {
         const total = nodeCount(g.id);
         const online = onlineCount(g.id);
-        return <span>{total > 0 ? `${online}/${total}` : '-'}</span>;
+        if (total <= 0) return <span style={{ color: 'var(--rp-text-tertiary)' }}>-</span>;
+        return (
+          <Tag color={online > 0 ? 'green' : undefined} style={{ marginInlineEnd: 0 }}>
+            <span className="rp-mono">{online}/{total}</span>
+          </Tag>
+        );
       },
     },
     {
@@ -369,7 +380,7 @@ export default function Groups() {
     // stored value that looks like configuration but is inert. The value itself
     // is kept in the DB; see handleUpdate.
     { title: t('connectHost'), dataIndex: 'connect_host', key: 'connect_host', render: (v: string, g: DeviceGroup) => isMonitorOnly(g) ? dash : <HostSummary value={v} empty={dash} /> },
-    { title: t('portRange'), dataIndex: 'port_range', key: 'port_range', render: (v: string, g: DeviceGroup) => isMonitorOnly(g) ? dash : <span className="rp-mono">{v}</span> },
+    { title: t('portRange'), dataIndex: 'port_range', key: 'port_range', render: (v: string, g: DeviceGroup) => isMonitorOnly(g) ? dash : <span className="rp-port-pill">{v}</span> },
     {
       // v1.0.8: billing rate. Only show a tag when it differs from 1.0 — a 1x
       // column on every row is noise. The tag color reflects the multiplier
@@ -474,6 +485,31 @@ export default function Groups() {
     }
   };
 
+  const handleClearNodeLatency = async (n: NodeStatus) => {
+    if (!n.node_id) return;
+    const key = `${n.group_id}:${n.node_id}`;
+    setClearHistoryBusy((s) => new Set(s).add(key));
+    try {
+      const res = await api.delete<unknown, ApiEnvelope<{ deleted: number }>>(
+        `/admin/nodes/${encodeURIComponent(n.node_id)}/latency/history?group_id=${n.group_id}`,
+      );
+      if (res.code !== 0) {
+        message.error(res.message || t('latencyClearFailed'));
+        return;
+      }
+      const count = res.data?.deleted;
+      message.success(
+        count == null
+          ? t('latencyHistoryCleared')
+          : t('latencyHistoryClearedN').replace('{n}', String(count)),
+      );
+    } catch {
+      message.error(t('latencyClearFailed'));
+    } finally {
+      setClearHistoryBusy((s) => { const next = new Set(s); next.delete(key); return next; });
+    }
+  };
+
   // Drop one machine's record from the group (after it was uninstalled, say):
   // the same call as the remove button on Node Status, so the machine leaves
   // both lists. Offered on offline rows only — a running node reports again
@@ -543,19 +579,53 @@ export default function Groups() {
               ) : dash,
             }] : []),
             ...(isAdmin ? [{
-              title: t('actions'), key: 'remove', width: 72,
-              render: (_: unknown, n: NodeStatus) => n.online ? null : (
-                <Popconfirm
-                  title={t('removeNodeTitle')}
-                  description={t('removeNodeHint')}
-                  okText={t('confirmRemoveNode')}
-                  cancelText={t('cancel')}
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => handleRemoveNode(n)}
-                >
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={t('confirmRemoveNode')} />
-                </Popconfirm>
-              ),
+              title: t('actions'), key: 'remove', width: 96,
+              render: (_: unknown, n: NodeStatus) => {
+                const clearKey = n.node_id ? `${n.group_id}:${n.node_id}` : '';
+                const clearName = n.label?.trim() || (n.node_id ? n.node_id.slice(0, 8) : '');
+                return (
+                  <Space size={4}>
+                    {/* Only where the group monitors latency: elsewhere there is
+                        no history to clear. */}
+                    {n.node_id && (latencyCounts.get(n.group_id) ?? 0) > 0 && (
+                      <Popconfirm
+                        title={t('latencyClearNodeHistoryConfirm').replace('{name}', clearName)}
+                        okText={t('latencyClearHistory')}
+                        cancelText={t('cancel')}
+                        okButtonProps={{ danger: true, loading: clearHistoryBusy.has(clearKey) }}
+                        onConfirm={() => handleClearNodeLatency(n)}
+                      >
+                        <Tooltip title={t('latencyClearNodeHistory')} placement="left">
+                          <Button
+                            size="small"
+                            type="text"
+                            danger
+                            icon={<ClearOutlined />}
+                            loading={clearHistoryBusy.has(clearKey)}
+                            disabled={clearHistoryBusy.has(clearKey)}
+                            aria-label={t('latencyClearNodeHistory')}
+                            data-testid={`clear-node-latency-${n.node_id}`}
+                          />
+                        </Tooltip>
+                      </Popconfirm>
+                    )}
+                    {!n.online && (
+                      <Popconfirm
+                        title={t('removeNodeTitle')}
+                        description={t('removeNodeHint')}
+                        okText={t('confirmRemoveNode')}
+                        cancelText={t('cancel')}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => handleRemoveNode(n)}
+                      >
+                        <Tooltip title={t('confirmRemoveNode')} placement="left">
+                          <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={t('confirmRemoveNode')} />
+                        </Tooltip>
+                      </Popconfirm>
+                    )}
+                  </Space>
+                );
+              },
             }] : []),
           ]}
         />

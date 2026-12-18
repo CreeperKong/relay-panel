@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import api from '../api/client';
 import type { ApiEnvelope, RegistrationStatus, Plan } from '../api/types';
 import { useI18n } from '../i18n/context';
+import { useSite } from '../hooks/useSite';
 import { makePasswordValidator } from '../utils/password';
 
 const { Title, Text } = Typography;
@@ -17,6 +18,7 @@ const { Title, Text } = Typography;
 export default function Register() {
   const navigate = useNavigate();
   const { t, lang, setLang } = useI18n();
+  const site = useSite();
   const [status, setStatus] = useState<RegistrationStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -77,16 +79,8 @@ export default function Register() {
   const plans: Plan[] = status?.plans ?? [];
 
   return (
-    <div style={{
-      display: 'flex', justifyContent: 'center', alignItems: 'center',
-      minHeight: '100vh', background: 'var(--rp-bg)',
-      // A gutter on phones; the top leaves room for the language switch. The
-      // same at the bottom, and inside the 100vh (border-box), so the card
-      // stays exactly centred on a desktop with no scrollbar.
-      padding: '56px 16px',
-      boxSizing: 'border-box',
-    }}>
-      <div style={{ position: 'absolute', top: 20, right: 24 }}>
+    <div className="rp-auth-shell">
+      <div style={{ position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 24 }}>
         <Segmented
           size="small"
           value={lang}
@@ -97,10 +91,24 @@ export default function Register() {
           ]}
         />
       </div>
-      <Card style={{ width: '100%', maxWidth: 380, boxShadow: 'var(--rp-shadow)' }}>
+      <Card className="rp-auth-card">
         <div style={{ textAlign: 'center', marginBottom: 28 }}>
-          <Title level={3} style={{ margin: 0, fontWeight: 600 }}>{t('registerTitle')}</Title>
-          <Text type="secondary" style={{ fontSize: 13 }}>{t('subtitle')}</Text>
+          <div style={{ margin: '0 auto 14px', width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <svg aria-hidden="true" width="44" height="44" viewBox="0 0 64 64" fill="none" style={{ filter: 'drop-shadow(0 6px 14px rgba(79, 70, 229, 0.22))' }}>
+              <defs>
+                <linearGradient id="rp-reg-logo" x1="8" y1="5" x2="57" y2="61" gradientUnits="userSpaceOnUse">
+                  <stop stopColor="#818CF8" />
+                  <stop offset="1" stopColor="#4F46E5" />
+                </linearGradient>
+              </defs>
+              <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#rp-reg-logo)" />
+              <path d="M15 23h27m0 0-7-7m7 7-7 7M49 41H22m0 0 7 7m-7-7 7-7" stroke="#FFFFFF" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <Title level={3} style={{ margin: '0 0 4px', fontWeight: 600, letterSpacing: -0.3 }}>
+            {site.site_name ? `${site.site_name} · ${t('registerTitle')}` : t('registerTitle')}
+          </Title>
+          <Text type="secondary" style={{ fontSize: 13 }}>{site.subtitle || t('subtitle')}</Text>
         </div>
 
         {loadFailed ? (
@@ -117,7 +125,13 @@ export default function Register() {
               name="username"
               rules={[{ required: true, message: t('usernameRequired') }]}
             >
-              <Input prefix={<UserOutlined style={{ color: 'var(--rp-text-tertiary)' }} />} placeholder={t('username')} aria-label={t('username')} />
+              <Input
+                prefix={<UserOutlined style={{ color: 'var(--rp-text-tertiary)' }} />}
+                placeholder={t('username')}
+                aria-label={t('username')}
+                autoComplete="username"
+                spellCheck={false}
+              />
             </Form.Item>
             <Form.Item
               name="password"
@@ -126,7 +140,12 @@ export default function Register() {
                 { validator: makePasswordValidator(t('passwordTooShort'), t('passwordTooLong')) },
               ]}
             >
-              <Input.Password prefix={<LockOutlined style={{ color: 'var(--rp-text-tertiary)' }} />} placeholder={t('password')} aria-label={t('password')} />
+              <Input.Password
+                prefix={<LockOutlined style={{ color: 'var(--rp-text-tertiary)' }} />}
+                placeholder={t('password')}
+                aria-label={t('password')}
+                autoComplete="new-password"
+              />
             </Form.Item>
             <Form.Item
               name="confirm_password"
@@ -172,6 +191,11 @@ export default function Register() {
             </Form.Item>
           </Form>
         )}
+        <div style={{ marginTop: 4, textAlign: 'center' }}>
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate('/login')}>
+            {t('backToLogin')}
+          </Button>
+        </div>
       </Card>
     </div>
   );

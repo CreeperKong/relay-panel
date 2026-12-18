@@ -10,6 +10,331 @@ independent `v*` / `node-v*` tracks since this release).
 
 ## [Unreleased]
 
+## [1.3.9] - 2026-12-17
+
+Released with node-v1.3.6 (faster reconnects after the panel comes back, see
+CHANGELOG-NODE.md). Everything below works with any node version. The config
+protocol and the database are unchanged.
+
+### Added
+
+- **Clear one node's latency history**: Device Groups (the expanded node list)
+  and the node's latency page now have a button that clears that node's latency
+  history in its group, instead of clearing the whole group. Other nodes'
+  history, the group's targets and probe interval, and the node's monitor
+  switch stay as they are; each clear is recorded in the audit log. The button
+  only appears in groups that monitor latency.
+
+### Fixed
+
+- **A database hiccup could park nodes for 5 minutes**: when the panel could
+  not read the database while a node's control connection came in, it answered
+  as if the node's token had been revoked, and the node waited 5 minutes before
+  trying again. It now answers "temporarily unavailable" and the node retries
+  on its normal short backoff. Sending the node its first config on connect
+  also gives up after 15 seconds instead of hanging, like every later push.
+- **Batch create rules**: shows progress while it runs ("Creating: 3 / 20"),
+  marks each result line with a success or failure icon, and the "network
+  error" text is now translated.
+
+### Changed
+
+- **Limits on node control connections**: at most 512 per device group and
+  4,096 in total; beyond that a new connection is refused and the node retries
+  later. Normal fleets are far below this; it stops a leaked group token from
+  tying up the panel with idle connections.
+- **SQLite writes less often to disk**: the SQLite database now uses
+  `synchronous=NORMAL` (the usual setting with WAL), which cuts disk syncs on
+  busy panels. A power cut can lose the last moments of writes but cannot
+  corrupt the database. PostgreSQL is unaffected.
+
+## [1.3.8] - 2026-12-08
+
+Released with node-v1.3.5 (rate-limit wait jitter, installer note). All panel
+fixes below work with any node version. The config protocol and the database
+are unchanged.
+
+### Fixed
+
+- **Batch operations flooded nodes with config re-fetches**: every rule a
+  batch create, import or batch delete touched sent its own "config changed"
+  push, and each node re-fetched its whole config for every one (50 rules on a
+  20-node group meant 1,000 fetches). Pushes to a node are now folded: the first
+  goes out at once, and any that follow within 500 ms become a single push at
+  the end of that window, so the node fetches the final state once. A batch of
+  20 rules now reaches a node as 3 pushes instead of 20. Works with every node
+  version.
+- **"Add user" failed with "Default plan is missing" after plan 1 was
+  deleted**: users created by an admin always went onto plan 1, and plan 1
+  can be deleted once no user and no registration setting refers to it. They
+  still go onto plan 1 when it exists; otherwise they now go onto the
+  registration default plan (System settings), which cannot be deleted while
+  it is the default.
+- **The panel ignored `docker stop`**: running as the container's first
+  process without a signal handler, it never saw SIGTERM, so every stop or
+  update waited out Docker's 10 seconds and then killed it mid-request. It now
+  stops taking new connections on SIGTERM or Ctrl+C, gives requests in progress
+  up to 8 seconds, and exits; nodes reconnect on their own.
+
+### Security
+
+- **Node WebSocket messages are capped at 64 KiB.** The only message a node
+  sends is a small live-rate update; the library default accepted up to 64 MiB
+  per message, which someone holding a group's node token could use to make
+  the panel buffer large amounts of memory.
+
+## [1.3.7] - 2026-12-03
+
+Released with node-v1.3.4 (ZFS pool sizing and UDP forwarding fixes, see
+CHANGELOG-NODE.md). Batch-create works with any node version. The config
+protocol and the database are unchanged.
+
+### Added
+
+- **Batch-create rules**: My Rules has a new *Batch create* button. Paste one
+  rule per line (`name address:port [listen port]`; commas, `|` or tabs also
+  work, and a bare `address:port` uses the target as the name), check the
+  preview, and the rules are created one by one with a per-line result. The
+  old *Bulk add* button in the rule form is renamed *Bulk add targets*.
+
+## [1.3.6] - 2026-11-28
+
+Released with node-v1.3.3. The host TCP/UDP counts need both the panel and
+the node updated; either side alone keeps working without them. The config
+protocol and the database are unchanged.
+
+### Added
+
+- **System TCP/UDP counts (admin only, requires node-v1.3.3+)**: the node
+  status table's Connections column and the hourly connections chart keep
+  showing the relay's own forwarded connections (no curve jump on upgrade),
+  while admins now see the host's TCP and UDP counts separately (`System TCP
+  48 · UDP 15`) in the connections tooltip and as a dedicated **System
+  Connections** row in the node detail drawer. Shared-group user endpoints
+  never expose these host-level counts.
+
+### Changed
+
+- **Network Monitor switches**: the time-range switch in the page header and
+  the sort / carrier switches above the comparison matrix share one calmer
+  look (light track, white selected item, steady-width numbers).
+- **README**: the repository front page is now in English (`README.md`), with
+  the Chinese version at `README.zh-CN.md`; the dashboard's **Update Now** link
+  opens the one in the panel's language.
+
+## [1.3.5] - 2026-11-27
+
+Panel only: nodes stay on node-v1.3.2, and the config protocol and the
+database are unchanged.
+
+### Changed
+
+- **My Rules list back to the 1.3.2 layout**: the ID column, the name column and
+  the row of action buttons (pause / resume, edit, copy, diagnose, restart,
+  delete) are back as they were, on phones too. The listen address and the
+  target now stay on one line (a long one ends in an ellipsis, full value on
+  hover) and the name keeps a minimum width, so on a narrow window the table
+  scrolls sideways instead of breaking a name or an IP across lines (a full
+  IPv6 address still shows whole). The compact rule dialog from 1.3.3 stays.
+- **Copy the connect address**: a small copy button beside the listen address
+  puts `address:port` on the clipboard, an IPv6 address in brackets
+  (`[2001:db8::1]:20053`); with several connect addresses it copies the first.
+- **Network Monitor**: the group tag above the comparison also shows when only
+  one group is monitored, so the page always shows which group it is on.
+
+## [1.3.4] - 2026-11-26
+
+Panel only, a quick follow-up to 1.3.3: nodes stay on node-v1.3.2, and the
+config protocol and the database are unchanged.
+
+### Changed
+
+- **Node status table back to the 1.3.2 layout**: the columns are in their
+  earlier order again (status, label, version, upgrade, network, connections,
+  CPU, memory, disk, live rate, traffic, uptime), with separate Details and
+  remove columns, and the phone card is the earlier one. The dashboard's
+  online / offline summary and the node page's `?status=offline` filter stay.
+
+## [1.3.3] - 2026-11-26
+
+Released together with node 1.3.2. Servers with a CPU without AVX2 should
+upgrade both: panel 1.2.23 to 1.3.2 and node 1.2.13 to 1.3.1 do not start on
+them. The config protocol is still version 4; no database change.
+
+### Fixed
+
+- **The panel image starts again on CPUs without AVX2** (for example Intel
+  Ivy Bridge and older, or older AMD). Images 1.2.23 to 1.3.2 for amd64 exited
+  right after "database backend: SQLite" and restarted in a loop with exit code
+  132; the kernel log showed "invalid opcode" in a `sqlx-sqlite-worker` thread.
+  The build machine had switched to a newer compiler that built the bundled
+  SQLite for newer CPUs. Release builds now pin the build machine and the CPU
+  baseline, and every build is started on an emulated CPU without AVX before
+  it can ship. Upgrading from 1.2.22 or older is safe again; no data change.
+
+### Changed
+
+- **Rules table**: the rule name is now the primary column (220px wide, pinned
+  on the left alongside the selection checkbox so it stays visible while
+  scrolling horizontally or opening row actions, clamped to two lines with the
+  full name on hover) and the rule's ID moved underneath it as secondary text
+  instead of occupying a column of its own. Each row keeps one visible action —
+  **Edit** — and folds pause/resume, copy, diagnose, restart and delete into a
+  **More** menu; delete sits after a separator in red. Restart and delete ask
+  for confirmation in a dialog that names the rule. On phones (< 768px) the
+  table becomes four columns that fit without sideways scrolling (name, status,
+  listen port and the action menu), and tapping a row expands its targets,
+  group, listen IP, owner (for admins) and traffic in place.
+- **Rule create/edit modal**: tightened the modal width from 620px to 540px and
+  compacted the Forwarding tab so it fits on one screen without scrolling. Each
+  target row (address wide enough for a full 39-character IPv6 literal, port,
+  enable switch and reorder/delete buttons) stays aligned on a single line;
+  upload/download rate limits, max connections/auto-restart and PROXY protocol
+  send/accept are paired into two columns; and standing multi-line field
+  descriptions move into `?` tooltips beside each label.
+- **Node status table**: the columns are reordered so the live upload/download
+  rate sits right after the node's identity (name + a one-line address) and is
+  read before CPU/memory/network, and the two right-fixed columns (detail and
+  remove) are now one: the detail link carries the delete icon on offline rows.
+  "System Uptime" is no longer covered by the fixed columns at 1440px. The rate
+  shows upload and download on separate right-aligned lines with tabular
+  digits, and the phone card leads with the name, state and live rate, with
+  44×44px tap targets for the detail entry.
+- **Dashboard**: a one-line fleet summary above the KPI cards says how many
+  machines are online, how many are offline (a link to the node board filtered
+  to offline nodes) and when the figures were last read. A failed refresh keeps
+  the previous figures and shows their time, instead of passing stale data off
+  as fresh.
+- **Node status page**: `?status=offline` shows only offline nodes, with a
+  visible banner and a one-click "show all".
+- **Group latency overview**: the "Most stable node" card labels its percentage
+  as **Failed / loss**, matching the Overall column, and the "Weakest link"
+  card names the figure by the target's type — **Failed** for a TCP target,
+  **Loss** for ICMP.
+- **Accessibility**: row checkboxes in the rules table are announced with the
+  rule's name, sortable column headers show a focus ring, and the rules page's
+  group-filter placeholder now meets WCAG AA contrast.
+
+## [1.3.2] - 2026-11-24
+
+Released together with node 1.3.1, but the two do not depend on each other:
+this panel works with older nodes, and node 1.3.1 works with older panels
+(the config protocol is still version 4). No database change.
+
+### Added
+
+- Admin sidebar menu: added a top-level **Network Monitor** (`/latency`) entry right below Node Status so administrators can open group latency comparisons directly and switch between monitored device groups at the top of the page. Existing `/groups/:id/latency` links and monitor buttons now redirect to `/latency?group=<id>`.
+
+## [1.3.1] - 2026-11-22
+
+A major front-end overhaul: the look is redesigned throughout and the latency
+pages gain much richer interaction. Panel only: nodes stay on node-v1.2.14, and
+the config protocol and the database are unchanged.
+
+### Added
+
+- Group latency page: an overview row (probe health, carrier averages, the most
+  stable node and the weakest link, each clickable), an "Overall" column per
+  node, sorting (default / best overall / fastest in the selected column), an
+  "Issues only" switch, and per-node focus: clicking a node pill shows only
+  that node in the chart and the status strips. Status strips get pillar heights
+  that follow latency and loss, and a delivery percentage per row. Slow
+  handshakes count in every one of these judgements, as they do in the cells.
+
+### Changed
+
+- New look: a soft lavender accent, a light sidebar with a collapse button and
+  the current page name in the header, a new logo, calmer upload / download and
+  count styling, and an online-nodes badge on the node page that turns grey,
+  amber or green with the share of nodes online.
+
+## [1.2.25] - 2026-11-22
+
+### Added
+
+- A "Clear history" button at the bottom of a device group's latency-monitor
+  settings drawer deletes the latency history of every target and node of that
+  group (after a confirmation); the targets, the interval and each node's
+  on/off switch stay. The action is on the audit trail
+  (`DELETE /api/v1/admin/groups/{id}/latency/history`, admin only).
+
+### Changed
+
+- Latency monitor, honest numbers. The "Retrans" rate introduced in 1.2.24 is now
+  called "Slow handshakes": it is the share of successful TCP probes whose connect
+  took a second or more, which is usually a lost and resent SYN but is not read
+  from any retransmit counter. A slow handshake now also counts against a reading:
+  from 2% the card, matrix cell or status slice turns amber and from 10% red, the
+  automatic choice of lines ranks it, and next to the average (which still leaves
+  slow handshakes out) the pages show the "raw" average and maximum with them
+  included (the API adds `raw_avg` / `raw_max`). A TCP target whose data does not
+  carry the figure shows "Slow —" instead of nothing, and its failures are
+  now called "Failed" (DNS failure, refused connection and timeout); ICMP targets
+  keep "Loss". A "current" reading older than ten minutes now turns grey and says
+  "No new data" with the time of its last sample, instead of staying green, and a
+  background refresh that fails keeps the old charts but shows a warning with the
+  time of the data on screen. The 7-day and 30-day views now refresh themselves
+  every five minutes too, and the group page judges a node's current reading by
+  its newest minute (the group latency API adds `latest_ts` to each node's line).
+- A refreshed look: new colour theme, sidebar and page styling, a user menu in
+  the top-right corner (account, change password, log out), status dots on node
+  groups and rows, and calmer CPU / memory bar colours.
+- Rule changes now notify only the nodes of the affected device groups instead
+  of every node, and building a node's configuration and the node-status pages
+  take far fewer database queries.
+- More admin actions are on the audit trail: creating and editing groups, plans
+  and tunnel profiles, deleting plans, editing users, registration settings, and
+  plan purchases.
+
+### Fixed
+
+- An administrator can no longer buy a plan for themselves in the shop (it would
+  have put a quota on an unlimited account); the shop says plans are not needed.
+- A plan used as the default or an allowed plan for public registration can no
+  longer be deleted (409 until the registration settings are changed).
+- Deleting a node no longer drops the cached country of an IP address another
+  node still reports.
+- The Telegram bot token and the SMTP password in the notification settings can
+  now be cleared explicitly.
+- Resetting a user's traffic and deleting a user now refresh node configs right
+  away.
+
+### Security
+
+- A regular user's rule can no longer forward to a loopback or link-local
+  address even when its target is a domain name that resolves to one: the node
+  checks the resolved address before it connects (TCP, UDP and diagnostics).
+  Administrators' rules are not restricted. Needs the new node version.
+- Redeeming codes is limited to 15 attempts a minute per user, and one delete
+  request takes at most one batch of codes.
+- Registration checks the username and password length before anything else,
+  and registrations whose client address cannot be told share one limit. The
+  client address is taken from the last X-Forwarded-For header behind a local
+  proxy; `TRUST_PROXY_HEADERS=0` ignores the header altogether.
+- A node id may only contain letters, digits, `-` and `_` (at most 64).
+- The panel drops a node's WebSocket when it stops reading pushes, instead of
+  queueing messages for it without limit.
+
+## [1.2.24] - 2026-11-21
+
+### Changed
+
+- The latency monitor's average and maximum now leave out TCP handshakes that
+  needed a retransmit (a lost first SYN is resent after one second, so those
+  probes finished at one second or more and dragged the average far above the
+  line's normal latency), and a "Retrans" rate is shown beside the loss on the group
+  comparison, the node page, the trend chart and the status strips. It needs
+  node-v1.2.13 or newer to report it; data from older nodes and from before the
+  upgrade keeps the old average and maximum and shows no retransmit rate.
+- The latency pages (group comparison and node page) got a calmer look: plainer
+  matrix headers and cells, a thinner trend chart with an automatic y range,
+  red markers only where a bucket lost every probe, a "Smooth" switch (chart
+  only), a "Modern / Classic" switch (Classic is the previous chart look) and a
+  fixed-height chart box, a per-target stats row on the node page
+  (now, average, min, max, loss, retransmit share) and slimmer "Recent status"
+  strips. The node latency API also returns each target's min and max for the
+  range.
+
 ## [1.2.23] - 2026-11-20
 
 ### Added
